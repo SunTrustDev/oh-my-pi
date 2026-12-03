@@ -347,7 +347,7 @@ export class HindsightOutbox {
 			version: 1,
 			id: `omp-retain-${new Bun.CryptoHasher("sha256").update(identity).digest("hex").slice(0, 32)}`,
 			scope,
-			tags: scope === "global" ? [] : (call.tags ?? []).map(tag => this.#clean(tag)),
+			tags: eventTags(scope, call.tags ?? []).map(tag => this.#clean(tag)),
 			timestamp: new Date().toISOString(),
 			content,
 			context,
@@ -667,6 +667,13 @@ function destinationKey(apiUrl: string, bankId: string): string {
 	return new Bun.CryptoHasher("sha256").update(identity).digest("hex").slice(0, 16);
 }
 
+/** Global items go untagged; repo items keep only the repository tag, dropping the product one. */
+function eventTags(scope: MemoryWriteScope, tags: string[]): string[] {
+	if (scope === "global") return [];
+	if (scope === "repo") return tags.filter(tag => tag.startsWith("project:"));
+	return tags;
+}
+
 /** The pending event, or `undefined` when it is malformed or past its TTL. */
 async function readEvent(file: string, now: number): Promise<Pending | undefined> {
 	const published = (await fs.stat(file)).mtimeMs;
@@ -677,7 +684,7 @@ async function readEvent(file: string, now: number): Promise<Pending | undefined
 		const valid =
 			event.version === 1 &&
 			eventFile(event.id) === path.basename(file) &&
-			(event.scope === "project" || event.scope === "global") &&
+			(event.scope === "project" || event.scope === "repo" || event.scope === "global") &&
 			Array.isArray(event.tags) &&
 			event.tags.every(tag => typeof tag === "string") &&
 			Number.isFinite(Date.parse(event.timestamp)) &&
