@@ -144,6 +144,7 @@ export class HindsightRetainQueue {
 		}
 		const state = this.#state;
 		if (items.some(item => item.scope === "global")) state.assertGlobalRetainAvailable();
+		if (items.some(item => item.scope === "repo")) state.assertRepoRetainAvailable();
 		this.#pending += await this.#getOutbox().enqueue(
 			{ sessionId: state.sessionId, toolCallId, context: state.config.retainContext, tags: state.retainTags },
 			items,
@@ -413,6 +414,22 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		}
 		if (this.config.scoping === "per-project") {
 			throw new Error("Hindsight global scope requires global or per-project-tagged scoping.");
+		}
+	}
+
+	/**
+	 * Whether `scope: "repo"` has a meaning: the retain tags carry a `product:` tag next to the repository's
+	 * `project:` tag, so a repo item keeps only the latter and stays out of the product's other repositories.
+	 */
+	isRepoRetainAvailable(): boolean {
+		const tags = this.retainTags ?? [];
+		return tags.some(tag => tag.startsWith("product:")) && tags.some(tag => tag.startsWith("project:"));
+	}
+
+	/** Throws, naming the reason, unless {@link isRepoRetainAvailable}. */
+	assertRepoRetainAvailable(): void {
+		if (!this.isRepoRetainAvailable()) {
+			throw new Error("Hindsight repo scope needs per-project-tagged scoping with hindsight.productName set.");
 		}
 	}
 
