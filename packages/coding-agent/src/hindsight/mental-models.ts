@@ -28,8 +28,10 @@
  * retain side to emit them.
  *
  * Seed tags are baked from `seeds.json` plus, for `projectTagged: true`
- * entries, the active scope's `retainTags` (i.e. `project:<cwd>`). In
- * `per-project-tagged`, those project seeds also get project-suffixed ids so
+ * entries, the active scope's `project:<cwd>` retain tag. Other retain tags
+ * (`product:<name>` from `hindsight.productName`) never select seeds, so a
+ * project model keeps its id and its source memories when a product is set.
+ * In `per-project-tagged`, those project seeds also get project-suffixed ids so
  * each tag can own its conventions/decisions models in the shared bank.
  * Untagged seeds (e.g. `user-preferences`) read every memory in the bank — the
  * reflect call applies no tag filter when `tags` is empty.
@@ -123,7 +125,9 @@ function seedIdSuffixFromProjectTag(tag: string): string {
 }
 function collectSeedTags(seed: RawSeed, scope: BankScope): string[] {
 	const collected: string[] = [];
-	if (seed.projectTagged && scope.retainTags) collected.push(...scope.retainTags);
+	if (seed.projectTagged && scope.retainTags) {
+		collected.push(...scope.retainTags.filter(tag => tag.startsWith(PROJECT_TAG_PREFIX)));
+	}
 	if (seed.extra_tags) collected.push(...seed.extra_tags);
 	return dedupe(collected);
 }

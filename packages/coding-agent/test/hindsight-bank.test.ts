@@ -55,6 +55,33 @@ describe("computeBankScope", () => {
 		});
 	});
 
+	it.each([
+		{ productName: "Ostats", product: "ostats" },
+		{ productName: " product:Ostats ", product: "ostats" },
+	])("adds product:$product next to the repo tag for $productName", ({ productName }) => {
+		const tags = ["project:ostats-sync", "product:ostats"];
+		expect(computeBankScope(config({ scoping: "per-project-tagged", productName }), "/work/ostats-sync")).toEqual({
+			bankId: "omp",
+			retainTags: tags,
+			recallTags: tags,
+			recallTagsMatch: "any",
+		});
+	});
+
+	it.each(["", "  ", "product:"])("keeps only the repo tag for blank productName %p", productName => {
+		expect(computeBankScope(config({ scoping: "per-project-tagged", productName }), "/work/api")).toMatchObject({
+			retainTags: ["project:api"],
+			recallTags: ["project:api"],
+		});
+	});
+
+	it("ignores productName outside per-project-tagged scoping", () => {
+		expect(computeBankScope(config({ productName: "ostats" }), "/work/api")).toEqual({ bankId: "omp" });
+		expect(computeBankScope(config({ scoping: "per-project", productName: "ostats" }), "/work/api")).toEqual({
+			bankId: "omp-api",
+		});
+	});
+
 	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
 	it("uses the primary root for linked worktrees and the bare repo for its worktrees", async () => {
 		using dir = TempDir.createSync("hindsight-bank-worktree-");

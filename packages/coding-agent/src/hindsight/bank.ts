@@ -28,6 +28,7 @@ import type { HindsightConfig } from "./config";
 
 const DEFAULT_BANK_NAME = "omp";
 const PROJECT_TAG_PREFIX = "project:";
+const PRODUCT_TAG_PREFIX = "product:";
 const UNKNOWN_PROJECT = "unknown";
 const MISSION_SET_CAP = 10_000;
 
@@ -87,10 +88,24 @@ function projectLabel(directory: string): string {
 }
 
 /**
+ * Product label from `hindsight.productName`, normalised like the project
+ * label (trimmed, lowercased) so every repository of the product meets on one
+ * `product:<name>` tag. A value already carrying the prefix is accepted.
+ */
+function productLabel(config: HindsightConfig): string | undefined {
+	const raw = config.productName?.trim().toLowerCase();
+	if (!raw) return undefined;
+	const label = raw.startsWith(PRODUCT_TAG_PREFIX) ? raw.slice(PRODUCT_TAG_PREFIX.length).trim() : raw;
+	return label || undefined;
+}
+
+/**
  * Resolve the active bank target plus optional tag scoping.
  *
  * Always returns a non-empty `bankId`. Tag fields are populated only for
- * `per-project-tagged`.
+ * `per-project-tagged`, where `hindsight.productName` adds a `product:<name>`
+ * tag next to `project:<repo>`: retains carry both, and recall matches either,
+ * so sibling repositories of one product share memory while each keeps its own.
  */
 export function computeBankScope(config: HindsightConfig, directory: string): BankScope {
 	const base = baseBankId(config);
@@ -100,11 +115,13 @@ export function computeBankScope(config: HindsightConfig, directory: string): Ba
 		case "per-project":
 			return { bankId: `${base}-${projectLabel(directory)}` };
 		case "per-project-tagged": {
-			const tag = `${PROJECT_TAG_PREFIX}${projectLabel(directory)}`;
+			const tags = [`${PROJECT_TAG_PREFIX}${projectLabel(directory)}`];
+			const product = productLabel(config);
+			if (product) tags.push(`${PRODUCT_TAG_PREFIX}${product}`);
 			return {
 				bankId: base,
-				retainTags: [tag],
-				recallTags: [tag],
+				retainTags: tags,
+				recallTags: [...tags],
 				// `any` keeps untagged "global" memories visible alongside the
 				// project-tagged ones; flip to `*_strict` to harden isolation.
 				recallTagsMatch: "any",
