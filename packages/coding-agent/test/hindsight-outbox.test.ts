@@ -240,6 +240,35 @@ describe("Hindsight retain outbox", () => {
 		expect(tags).toEqual({ project: ["project:alpha"], global: undefined, "other project": ["project:beta"] });
 	});
 
+	it("narrows repo items to the repository tag when a product spans several repositories", async () => {
+		const product = fixture();
+		product.state.retainTags = ["project:alpha", "product:suite"];
+		expect(JSON.stringify(product.tool.parameters.toJsonSchema())).toContain("repo");
+		await product.tool.execute("scoped", {
+			items: [
+				{ content: "shared" },
+				{ content: "local", scope: "repo" },
+				{ content: "everywhere", scope: "global" },
+			],
+		});
+		await product.drain();
+		const tags = Object.fromEntries(requests.flat().map(item => [item.content, item.tags]));
+		expect(tags).toEqual({
+			shared: ["project:alpha", "product:suite"],
+			local: ["project:alpha"],
+			everywhere: undefined,
+		});
+	});
+
+	it("neither offers nor accepts repo scope without a product tag", async () => {
+		const plain = fixture();
+		expect(JSON.stringify(plain.tool.parameters.toJsonSchema())).not.toContain("repo");
+		await expect(plain.tool.execute("repo", { items: [{ content: "local", scope: "repo" }] })).rejects.toThrow(
+			"hindsight.productName",
+		);
+		expect(await eventFiles()).toEqual([]);
+	});
+
 	// Events written within one tick of a filesystem's clock share an mtime, and a directory lists them in an
 	// order of its own (ext4 by a name hash seeded per filesystem). The mtimes are tied and the listing is fixed
 	// by name both ways, so a delivery order that rests on either fails one of the two on every filesystem.

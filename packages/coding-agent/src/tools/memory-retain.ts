@@ -4,7 +4,7 @@ import type { AgentTool, AgentToolResult } from "@oh-my-pi/pi-agent-core";
 import { formatCount, prompt, withLoopPhase } from "@oh-my-pi/pi-utils";
 import retainDescription from "../prompts/tools/retain.md" with { type: "text" };
 import type { ToolSession } from ".";
-import { isGlobalMemoryScopeAvailable } from "../memory-backend/global-scope";
+import { isGlobalMemoryScopeAvailable, isRepoMemoryScopeAvailable } from "../memory-backend/global-scope";
 import { cfgMemoryBackend } from "../memory-backend/settings";
 import { hasRecallBackend, rememberToolFact, requireHindsight, requireMnemopi } from "./memory-tool-support";
 
@@ -16,6 +16,9 @@ const retainItem = {
 const memoryRetainSchemaBase = type({
 	items: type(retainItem).array().atLeastLength(1).describe("memories to retain"),
 });
+
+const scopeDescription =
+	"storage scope; defaults to project, repo keeps an item to this repository instead of the whole product, global is for durable cross-project knowledge";
 
 /** Offered only where every project recalls a global item; see {@link isGlobalMemoryScopeAvailable}. */
 const memoryRetainSchemaWithScope = type({
@@ -30,9 +33,33 @@ const memoryRetainSchemaWithScope = type({
 		.describe("memories to retain"),
 });
 
-type MemoryRetainSchema = typeof memoryRetainSchemaBase | typeof memoryRetainSchemaWithScope;
+/** Offered where a product spans several repositories; see {@link isRepoMemoryScopeAvailable}. */
+const memoryRetainSchemaWithRepo = type({
+	items: type({
+		...retainItem,
+		"scope?": type("'project' | 'repo'").describe(
+			"storage scope; defaults to project (every repository of the product), repo keeps an item to this repository",
+		),
+	})
+		.array()
+		.atLeastLength(1)
+		.describe("memories to retain"),
+});
 
-export type MemoryRetainParams = typeof memoryRetainSchemaWithScope.infer;
+const memoryRetainSchemaWithAllScopes = type({
+	items: type({ ...retainItem, "scope?": type("'project' | 'repo' | 'global'").describe(scopeDescription) })
+		.array()
+		.atLeastLength(1)
+		.describe("memories to retain"),
+});
+
+type MemoryRetainSchema =
+	| typeof memoryRetainSchemaBase
+	| typeof memoryRetainSchemaWithScope
+	| typeof memoryRetainSchemaWithRepo
+	| typeof memoryRetainSchemaWithAllScopes;
+
+export type MemoryRetainParams = typeof memoryRetainSchemaWithAllScopes.infer;
 export class MemoryRetainTool implements AgentTool<MemoryRetainSchema, MemoryRetainDetails> {
 	readonly name = "retain";
 	/** A global item reaches every project's recall, so it needs the same approval as a file write. */
@@ -40,10 +67,17 @@ export class MemoryRetainTool implements AgentTool<MemoryRetainSchema, MemoryRet
 		(args as Partial<MemoryRetainParams>).items?.some(item => item.scope === "global") ? "write" : "read";
 	readonly label = "Retain";
 	get description(): string {
-		return prompt.render(retainDescription, { globalScope: isGlobalMemoryScopeAvailable(this.session) });
+		return prompt.render(retainDescription, {
+			globalScope: isGlobalMemoryScopeAvailable(this.session),
+			repoScope: isRepoMemoryScopeAvailable(this.session),
+		});
 	}
 	get parameters(): MemoryRetainSchema {
-		return isGlobalMemoryScopeAvailable(this.session) ? memoryRetainSchemaWithScope : memoryRetainSchemaBase;
+		const global = isGlobalMemoryScopeAvailable(this.session);
+		const repo = isRepoMemoryScopeAvailable(this.session);
+		if (global && repo) return memoryRetainSchemaWithAllScopes;
+		if (repo) return memoryRetainSchemaWithRepo;
+		return global ? memoryRetainSchemaWithScope : memoryRetainSchemaBase;
 	}
 	readonly strict = true;
 	readonly loadMode = "discoverable";
@@ -89,8 +123,9 @@ export class MemoryRetainTool implements AgentTool<MemoryRetainSchema, MemoryRet
 		}
 
 		const state = requireHindsight(this.session);
-		// Check before queueing anything, so a disabled or unsupported global scope rejects the whole batch.
+		// Check before queueing anything, so a disabled or unsupported scope rejects the whole batch.
 		if (anyGlobal) state.assertGlobalRetainAvailable();
+		if (items.some(item => item.scope === "repo")) state.assertRepoRetainAvailable();
 		// Acknowledge only once the whole call is on disk; delivery happens on a later flush.
 		await state.enqueueRetain(toolCallId, items);
 		return { content: [{ type: "text", text: `${formatCount("memory", count)} queued.` }], details: { count } };
