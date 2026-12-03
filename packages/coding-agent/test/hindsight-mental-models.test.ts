@@ -53,6 +53,15 @@ describe("resolveSeedsForScope", () => {
 				tags: [tag],
 			});
 	});
+
+	it("keeps project seeds on the repo tag when a product tag is set", () => {
+		const tags = ["project:omp", "product:suite"];
+		const scope: BankScope = { bankId: bank, retainTags: tags, recallTags: tags, recallTagsMatch: "any" };
+		const project = resolveSeedsForScope(scope, "per-project-tagged").find(seed =>
+			seed.id.startsWith("project-conventions"),
+		);
+		expect(project).toMatchObject({ id: "project-conventions-omp", tags: ["project:omp"] });
+	});
 });
 
 describe("resolveSeedsForScope maxTokens", () => {
