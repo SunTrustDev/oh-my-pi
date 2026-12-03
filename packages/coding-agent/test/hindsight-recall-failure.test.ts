@@ -10,6 +10,7 @@ const config = {
 	bankId: null,
 	bankIdPrefix: "",
 	scoping: "global",
+	productName: null,
 	globalScope: false,
 	bankMission: "",
 	retainMission: null,
