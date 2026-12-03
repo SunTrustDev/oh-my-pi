@@ -20,6 +20,7 @@ import {
 	cfgHindsightMentalModelMaxRenderChars,
 	cfgHindsightMentalModelMaxTokens,
 	cfgHindsightMentalModelsEnabled,
+	cfgHindsightProductName,
 	cfgHindsightRecallBudget,
 	cfgHindsightRecallContextTurns,
 	cfgHindsightRecallMaxQueryChars,
@@ -46,6 +47,8 @@ export interface HindsightConfig {
 	bankId: string | null;
 	bankIdPrefix: string;
 	scoping: HindsightScoping;
+	/** Product label shared by several repositories; adds a `product:<name>` tag under `per-project-tagged`. */
+	productName: string | null;
 	/** Whether `retain`/`learn` may store `scope: "global"` items untagged; opt-in through `hindsight.globalScope`. */
 	globalScope: boolean;
 	bankMission: string;
@@ -100,6 +103,7 @@ export function loadHindsightConfig(settings: Settings): HindsightConfig {
 		bankId: cfgHindsightBankId.get(settings) ?? null,
 		bankIdPrefix: cfgHindsightBankIdPrefix.get(settings) ?? "",
 		scoping: cfgHindsightScoping.get(settings),
+		productName: cfgHindsightProductName.get(settings) ?? null,
 		globalScope: cfgHindsightGlobalScope.get(settings),
 		bankMission: cfgHindsightBankMission.get(settings) ?? "",
 		retainMission: cfgHindsightRetainMission.get(settings) ?? null,
