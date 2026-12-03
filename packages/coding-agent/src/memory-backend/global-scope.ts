@@ -3,8 +3,11 @@ import type { HindsightSessionState } from "../hindsight/state";
 import { cfgMnemopiScoping } from "../mnemopi/settings";
 import { cfgMemoryBackend } from "./settings";
 
-/** Where `retain`/`learn` store an item: the active project's scope, or the scope every project recalls. */
-export type MemoryWriteScope = "project" | "global";
+/**
+ * Where `retain`/`learn` store an item: the active project's scope, only the current repository when the project
+ * scope spans a product's repositories (`hindsight.productName`), or the scope every project recalls.
+ */
+export type MemoryWriteScope = "project" | "repo" | "global";
 
 /** The parts of a tool session that decide whether `scope: "global"` is offered. */
 export interface GlobalMemoryScopeSession {
@@ -29,4 +32,14 @@ export function isGlobalMemoryScopeAvailable(session: GlobalMemoryScopeSession):
 		default:
 			return false;
 	}
+}
+
+/**
+ * Whether `retain` can take `scope: "repo"`: only Hindsight with a product tag, where the default project scope is
+ * shared by every repository of the product and `repo` narrows an item to the current one. Read from the session's
+ * Hindsight state for the same reason as {@link isGlobalMemoryScopeAvailable}.
+ */
+export function isRepoMemoryScopeAvailable(session: GlobalMemoryScopeSession): boolean {
+	if (cfgMemoryBackend.get(session.settings) !== "hindsight") return false;
+	return session.getHindsightSessionState?.()?.isRepoRetainAvailable() ?? false;
 }
