@@ -93,6 +93,21 @@ export const cfgHindsightScoping = register({
 	},
 });
 
+export const cfgHindsightProductName = register({
+	id: "hindsight.productName",
+	env: "HINDSIGHT_PRODUCT_NAME",
+	type: "string",
+	default: undefined,
+	ui: {
+		tab: "memory",
+		group: "Hindsight",
+		label: "Hindsight Product Name",
+		description:
+			"With per-project-tagged scoping, also tag retains product:<name> and recall them, so the repositories of one product (e.g. frontend + backend) share memory",
+		condition: "hindsightActive",
+	},
+});
+
 export const cfgHindsightGlobalScope = register({
 	id: "hindsight.globalScope",
 	type: "boolean",

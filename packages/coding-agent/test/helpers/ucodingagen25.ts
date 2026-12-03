@@ -86,6 +86,7 @@ export const hindsightConfig = (overrides: Partial<HindsightConfig> = {}): Hinds
 	bankId: null,
 	bankIdPrefix: "",
 	scoping: "global",
+	productName: null,
 	globalScope: false,
 	bankMission: "",
 	retainMission: null,
