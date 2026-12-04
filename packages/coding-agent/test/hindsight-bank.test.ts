@@ -82,6 +82,27 @@ describe("computeBankScope", () => {
 		});
 	});
 
+	it("recalls globalTopicTags in every project scope without retaining them", () => {
+		const scope = computeBankScope(
+			config({
+				scoping: "per-project-tagged",
+				productName: "ostats",
+				globalTopicTags: [" Topic:Homelab ", "topic:homelab", "", "product:ostats"],
+			}),
+			"/work/ostats-sync",
+		);
+		expect(scope).toEqual({
+			bankId: "omp",
+			retainTags: ["project:ostats-sync", "product:ostats"],
+			recallTags: ["project:ostats-sync", "product:ostats", "topic:homelab"],
+			recallTagsMatch: "any",
+		});
+	});
+
+	it("ignores globalTopicTags outside per-project-tagged scoping", () => {
+		expect(computeBankScope(config({ globalTopicTags: ["topic:homelab"] }), "/work/api")).toEqual({ bankId: "omp" });
+	});
+
 	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
 	it("uses the primary root for linked worktrees and the bare repo for its worktrees", async () => {
 		using dir = TempDir.createSync("hindsight-bank-worktree-");
