@@ -52,6 +52,7 @@ export const hindsightBackend: MemoryBackend = {
 					client: parent.client,
 					bankId: parent.bankId,
 					retainTags: parent.retainTags,
+					retainStrategy: parent.retainStrategy,
 					recallTags: parent.recallTags,
 					recallTagsMatch: parent.recallTagsMatch,
 					config: parent.config,
@@ -336,6 +337,7 @@ async function installPrimaryState(
 		client,
 		bankId: scope.bankId,
 		retainTags: scope.retainTags,
+		retainStrategy: scope.retainStrategy,
 		recallTags: scope.recallTags,
 		recallTagsMatch: scope.recallTagsMatch,
 		config,
@@ -450,11 +452,12 @@ function stringArraysEqual(a: string[] | undefined, b: string[] | undefined): bo
  */
 function bankScopesEqual(
 	scope: BankScope,
-	state: Pick<HindsightSessionState, "bankId" | "retainTags" | "recallTags" | "recallTagsMatch">,
+	state: Pick<HindsightSessionState, "bankId" | "retainTags" | "retainStrategy" | "recallTags" | "recallTagsMatch">,
 ): boolean {
 	return (
 		scope.bankId === state.bankId &&
 		stringArraysEqual(scope.retainTags, state.retainTags) &&
+		scope.retainStrategy === state.retainStrategy &&
 		stringArraysEqual(scope.recallTags, state.recallTags) &&
 		scope.recallTagsMatch === state.recallTagsMatch
 	);
