@@ -129,6 +129,17 @@ export const cfgHindsightGlobalFolders = register({
 	default: [] as string[],
 });
 
+/**
+ * Named server retain strategy for sessions in `hindsight.globalFolders`. When set, those folders retain
+ * untagged under this strategy (whose `entity_labels` tag each fact with the project it is about, e.g.
+ * `product:<name>`), recall the whole bank, and seed no project mental models. Unset keeps them project-scoped.
+ */
+export const cfgHindsightGlobalFolderStrategy = register({
+	id: "hindsight.globalFolderStrategy",
+	type: "string",
+	default: undefined,
+});
+
 export const cfgHindsightGlobalScope = register({
 	id: "hindsight.globalScope",
 	type: "boolean",

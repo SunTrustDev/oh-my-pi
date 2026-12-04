@@ -93,6 +93,9 @@ export function resolveSeedsForScope(
 	const out: MentalModelSeed[] = [];
 	for (const seed of BUILTIN_SEEDS) {
 		if (!seed.scopes.includes(scoping)) continue;
+		// A cross-project folder's tagged scope has no project tag: a project seed there would be an
+		// untagged model over the whole bank, so it gets none.
+		if (seed.projectTagged && scoping === "per-project-tagged" && !scope.retainTags?.length) continue;
 		const tags = collectSeedTags(seed, scope);
 		const id = resolveSeedId(seed, tags, scoping);
 		out.push({
@@ -258,6 +261,9 @@ export async function loadMentalModelsBlock(
 	const result = await tryLoadMentalModelsBlock(client, bankId, budgetChars, visibleTags);
 	return result.ok ? result.block : undefined;
 }
+
+/** `visibleTags` that shows untagged models only (no model carries this tag). */
+export const UNTAGGED_MODELS_ONLY: readonly string[] = ["\u0000untagged-only"];
 
 function modelVisibleForTags(model: MentalModelSummary, visibleTags?: readonly string[]): boolean {
 	if (!visibleTags || visibleTags.length === 0) return true;

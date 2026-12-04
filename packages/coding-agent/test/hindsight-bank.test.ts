@@ -131,6 +131,25 @@ describe("computeBankScope", () => {
 		expect(computeBankScope(config({ globalFolders: ["~/tmp"] }), "/work/api")).toEqual({ bankId: "omp" });
 	});
 
+	it("turns a listed folder into a cross-project scope when globalFolderStrategy is set", () => {
+		const cfg = config({
+			scoping: "per-project-tagged",
+			productName: "home",
+			globalFolders: ["/work/Scratch", "~"],
+			globalFolderStrategy: "cross-project",
+		});
+		expect(computeBankScope(cfg, "/work/Scratch/")).toEqual({ bankId: "omp", retainStrategy: "cross-project" });
+		expect(computeBankScope(cfg, os.homedir())).toEqual({ bankId: "omp", retainStrategy: "cross-project" });
+		// A folder below a listed one is a project of its own.
+		expect(computeBankScope(cfg, "/work/Scratch/api")).toMatchObject({ retainTags: ["project:api", "product:home"] });
+	});
+
+	it("keeps listed folders project-scoped without globalFolderStrategy", () => {
+		expect(
+			computeBankScope(config({ scoping: "per-project-tagged", globalFolders: ["/work/Scratch"] }), "/work/Scratch"),
+		).toMatchObject({ retainTags: ["project:scratch"] });
+	});
+
 	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
 	it("uses the primary root for linked worktrees and the bare repo for its worktrees", async () => {
 		using dir = TempDir.createSync("@hindsight-bank-worktree-");

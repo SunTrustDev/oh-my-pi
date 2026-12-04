@@ -15,6 +15,7 @@ import {
 	cfgHindsightBankIdPrefix,
 	cfgHindsightBankMission,
 	cfgHindsightDebug,
+	cfgHindsightGlobalFolderStrategy,
 	cfgHindsightGlobalFolders,
 	cfgHindsightGlobalScope,
 	cfgHindsightGlobalTopicTags,
@@ -57,6 +58,8 @@ export interface HindsightConfig {
 	globalTopicTags: string[];
 	/** Cross-project folders (`hindsight.globalFolders`, `~` allowed) whose `project:` tags join recall everywhere. */
 	globalFolders: string[];
+	/** Retain strategy that turns `globalFolders` into cross-project scopes (`hindsight.globalFolderStrategy`). */
+	globalFolderStrategy: string | null;
 	bankMission: string;
 	retainMission: string | null;
 
@@ -113,6 +116,7 @@ export function loadHindsightConfig(settings: Settings): HindsightConfig {
 		globalScope: cfgHindsightGlobalScope.get(settings),
 		globalTopicTags: [...cfgHindsightGlobalTopicTags.get(settings)],
 		globalFolders: [...cfgHindsightGlobalFolders.get(settings)],
+		globalFolderStrategy: cfgHindsightGlobalFolderStrategy.get(settings)?.trim() || null,
 		bankMission: cfgHindsightBankMission.get(settings) ?? "",
 		retainMission: cfgHindsightRetainMission.get(settings) ?? null,
 
