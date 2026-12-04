@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "bun:test";
 import * as fs from "node:fs/promises";
+import * as os from "node:os";
 import * as path from "node:path";
 import { computeBankScope, ensureBankExists } from "@oh-my-pi/pi-coding-agent/hindsight/bank";
 import { HindsightApi } from "@oh-my-pi/pi-coding-agent/hindsight/client";
@@ -101,6 +102,33 @@ describe("computeBankScope", () => {
 
 	it("ignores globalTopicTags outside per-project-tagged scoping", () => {
 		expect(computeBankScope(config({ globalTopicTags: ["topic:homelab"] }), "/work/api")).toEqual({ bankId: "omp" });
+	});
+
+	it("recalls globalFolders' project tags in every project scope, with ~ expanded", () => {
+		const scope = computeBankScope(
+			config({
+				scoping: "per-project-tagged",
+				globalFolders: ["~", "~/Projects", "/work/Scratch", "  ", "/elsewhere/api"],
+				globalTopicTags: ["topic:homelab"],
+			}),
+			"/work/api",
+		);
+		expect(scope).toEqual({
+			bankId: "omp",
+			retainTags: ["project:api"],
+			recallTags: [
+				"project:api",
+				"topic:homelab",
+				`project:${path.basename(os.homedir()).toLowerCase()}`,
+				"project:projects",
+				"project:scratch",
+			],
+			recallTagsMatch: "any",
+		});
+	});
+
+	it("ignores globalFolders outside per-project-tagged scoping", () => {
+		expect(computeBankScope(config({ globalFolders: ["~/tmp"] }), "/work/api")).toEqual({ bankId: "omp" });
 	});
 
 	// #2232: linked worktrees must share the primary root's scope, including mixed-case names.
