@@ -12,6 +12,7 @@ const config = {
 	scoping: "global",
 	productName: null,
 	globalScope: false,
+	globalTopicTags: [],
 	bankMission: "",
 	retainMission: null,
 	autoRecall: true,
