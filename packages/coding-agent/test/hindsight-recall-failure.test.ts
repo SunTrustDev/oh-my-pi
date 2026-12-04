@@ -14,6 +14,7 @@ const config = {
 	globalScope: false,
 	globalTopicTags: [],
 	globalFolders: [],
+	globalFolderStrategy: null,
 	bankMission: "",
 	retainMission: null,
 	autoRecall: true,
