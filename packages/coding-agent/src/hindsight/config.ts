@@ -17,6 +17,7 @@ import {
 	cfgHindsightConversationTags,
 	cfgHindsightDebug,
 	cfgHindsightGlobalScope,
+	cfgHindsightGlobalTopicTags,
 	cfgHindsightMentalModelAutoSeed,
 	cfgHindsightMentalModelMaxRenderChars,
 	cfgHindsightMentalModelMaxTokens,
@@ -52,6 +53,8 @@ export interface HindsightConfig {
 	productName: string | null;
 	/** Whether `retain`/`learn` may store `scope: "global"` items untagged; opt-in through `hindsight.globalScope`. */
 	globalScope: boolean;
+	/** Tags added to recall in every project scope (`hindsight.globalTopicTags`), for facts the server tags by topic. */
+	globalTopicTags: string[];
 	bankMission: string;
 	retainMission: string | null;
 
@@ -113,6 +116,7 @@ export function loadHindsightConfig(settings: Settings): HindsightConfig {
 		scoping: cfgHindsightScoping.get(settings),
 		productName: cfgHindsightProductName.get(settings) ?? null,
 		globalScope: cfgHindsightGlobalScope.get(settings),
+		globalTopicTags: [...cfgHindsightGlobalTopicTags.get(settings)],
 		bankMission: cfgHindsightBankMission.get(settings) ?? "",
 		retainMission: cfgHindsightRetainMission.get(settings) ?? null,
 

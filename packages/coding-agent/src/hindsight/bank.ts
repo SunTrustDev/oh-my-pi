@@ -99,6 +99,11 @@ function productLabel(config: HindsightConfig): string | undefined {
 	return label || undefined;
 }
 
+/** `hindsight.globalTopicTags`, trimmed, lowercased and deduplicated; blanks dropped. */
+function topicTags(config: HindsightConfig): string[] {
+	return [...new Set(config.globalTopicTags.map(tag => tag.trim().toLowerCase()).filter(Boolean))];
+}
+
 /**
  * Resolve the active bank target plus optional tag scoping.
  *
@@ -106,6 +111,8 @@ function productLabel(config: HindsightConfig): string | undefined {
  * `per-project-tagged`, where `hindsight.productName` adds a `product:<name>`
  * tag next to `project:<repo>`: retains carry both, and recall matches either,
  * so sibling repositories of one product share memory while each keeps its own.
+ * `hindsight.globalTopicTags` joins recall only: facts the server tagged with one
+ * of them surface in every project, while retains keep their project tags.
  */
 export function computeBankScope(config: HindsightConfig, directory: string): BankScope {
 	const base = baseBankId(config);
@@ -121,7 +128,7 @@ export function computeBankScope(config: HindsightConfig, directory: string): Ba
 			return {
 				bankId: base,
 				retainTags: tags,
-				recallTags: [...tags],
+				recallTags: [...tags, ...topicTags(config).filter(tag => !tags.includes(tag))],
 				// `any` keeps untagged "global" memories visible alongside the
 				// project-tagged ones; flip to `*_strict` to harden isolation.
 				recallTagsMatch: "any",
