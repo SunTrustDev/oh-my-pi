@@ -20,6 +20,7 @@
  * lands against a missing bank.
  */
 
+import * as os from "node:os";
 import * as path from "node:path";
 import * as vcs from "@oh-my-pi/pi-natives/vcs";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -104,6 +105,25 @@ function topicTags(config: HindsightConfig): string[] {
 	return [...new Set(config.globalTopicTags.map(tag => tag.trim().toLowerCase()).filter(Boolean))];
 }
 
+/** Expand a leading `~` to the home folder; blanks become `undefined`. */
+function expandHome(folder: string): string | undefined {
+	const trimmed = folder.trim();
+	if (!trimmed) return undefined;
+	if (trimmed === "~") return os.homedir();
+	if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return path.join(os.homedir(), trimmed.slice(2));
+	return trimmed;
+}
+
+/** `project:` tags of `hindsight.globalFolders`, labelled exactly as a session in that folder would be. */
+function globalFolderTags(config: HindsightConfig): string[] {
+	const tags: string[] = [];
+	for (const folder of config.globalFolders) {
+		const expanded = expandHome(folder);
+		if (expanded) tags.push(`${PROJECT_TAG_PREFIX}${projectLabel(expanded)}`);
+	}
+	return tags;
+}
+
 /**
  * Resolve the active bank target plus optional tag scoping.
  *
@@ -112,7 +132,9 @@ function topicTags(config: HindsightConfig): string[] {
  * tag next to `project:<repo>`: retains carry both, and recall matches either,
  * so sibling repositories of one product share memory while each keeps its own.
  * `hindsight.globalTopicTags` joins recall only: facts the server tagged with one
- * of them surface in every project, while retains keep their project tags.
+ * of them surface in every project, while retains keep their project tags. The
+ * `project:` tags of `hindsight.globalFolders` join recall the same way, so what
+ * cross-project folders retain surfaces in every project.
  */
 export function computeBankScope(config: HindsightConfig, directory: string): BankScope {
 	const base = baseBankId(config);
@@ -128,7 +150,7 @@ export function computeBankScope(config: HindsightConfig, directory: string): Ba
 			return {
 				bankId: base,
 				retainTags: tags,
-				recallTags: [...tags, ...topicTags(config).filter(tag => !tags.includes(tag))],
+				recallTags: [...new Set([...tags, ...topicTags(config), ...globalFolderTags(config)])],
 				// `any` keeps untagged "global" memories visible alongside the
 				// project-tagged ones; flip to `*_strict` to harden isolation.
 				recallTagsMatch: "any",
