@@ -63,6 +63,8 @@ export interface OutboxEvent {
 	content: string;
 	context: string;
 	sessionId: string;
+	/** Server retain strategy, for a cross-project folder's writes. Older events have none. */
+	strategy?: string;
 }
 
 /**
@@ -77,6 +79,8 @@ export interface TranscriptRetain {
 	content: string;
 	context: string;
 	tags: string[];
+	/** Server retain strategy of the direct send (cross-project folders); a replay must use the same one. */
+	strategy?: string;
 	timestamp: Date | string;
 }
 
@@ -94,6 +98,8 @@ export interface RetainCall {
 	context: string;
 	/** Tags of project-scoped items; global items are retained untagged. */
 	tags: string[] | undefined;
+	/** Server retain strategy for every item of the call (the scope's `retainStrategy`). */
+	strategy?: string;
 }
 
 export interface DrainResult {
@@ -359,6 +365,7 @@ export class HindsightOutbox {
 			content,
 			context,
 			sessionId: this.#clean(call.sessionId),
+			...(call.strategy ? { strategy: call.strategy } : {}),
 		};
 	}
 
@@ -381,6 +388,7 @@ export class HindsightOutbox {
 			content: this.#clean(retain.content),
 			context: this.#clean(retain.context),
 			sessionId: this.#clean(retain.sessionId),
+			...(retain.strategy ? { strategy: retain.strategy } : {}),
 		};
 	}
 
@@ -414,11 +422,11 @@ export class HindsightOutbox {
 		} finally {
 			lease.release();
 		}
-		// Hindsight unions a request's item tags onto its document(s): one request per tag set, so
-		// untagged global memories never share a request with project-tagged ones.
+		// Hindsight unions a request's item tags onto its document(s): one request per tag set (and
+		// strategy), so untagged global memories never share a request with project-tagged ones.
 		const groups = new Map<string, Pending[]>();
 		for (const entry of pending.sort(byPublication)) {
-			const key = JSON.stringify(entry.event.tags.toSorted());
+			const key = JSON.stringify([entry.event.tags.toSorted(), entry.event.strategy ?? null]);
 			const group = groups.get(key);
 			if (group) group.push(entry);
 			else groups.set(key, [entry]);
@@ -506,6 +514,7 @@ export class HindsightOutbox {
 					tags: event.tags.length > 0 ? event.tags : undefined,
 					documentId: event.documentId ?? event.id,
 					updateMode: "replace",
+					strategy: event.strategy,
 				})),
 				{ async: true },
 			);
@@ -700,7 +709,8 @@ async function readEvent(file: string, now: number): Promise<Pending | undefined
 			typeof event.context === "string" &&
 			typeof event.sessionId === "string" &&
 			(event.documentId === undefined || typeof event.documentId === "string") &&
-			(event.sequence === undefined || isSequence(event.sequence));
+			(event.sequence === undefined || isSequence(event.sequence)) &&
+			(event.strategy === undefined || typeof event.strategy === "string");
 		return valid ? { file, body, event, published } : undefined;
 	} catch {
 		return undefined;
