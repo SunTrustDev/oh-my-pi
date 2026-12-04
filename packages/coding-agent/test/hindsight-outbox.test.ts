@@ -17,6 +17,7 @@ interface WireItem {
 	document_id: string;
 	content: string;
 	tags?: string[];
+	strategy?: string;
 	timestamp: string;
 	update_mode: string;
 }
@@ -63,7 +64,12 @@ afterEach(async () => {
 	await temp.remove();
 });
 
-function fixture(overrides: Record<string, unknown> = {}, sessionId = "session-a", entries: unknown[] = []) {
+function fixture(
+	overrides: Record<string, unknown> = {},
+	sessionId = "session-a",
+	entries: unknown[] = [],
+	scope: { retainTags?: string[]; retainStrategy?: string } = { retainTags: ["project:alpha"] },
+) {
 	const settings = Settings.isolated({
 		"memory.backend": "hindsight",
 		"hindsight.apiUrl": server.url.origin,
@@ -98,7 +104,7 @@ function fixture(overrides: Record<string, unknown> = {}, sessionId = "session-a
 		sessionId,
 		config,
 		bankId: "test",
-		retainTags: ["project:alpha"],
+		...scope,
 		client: new HindsightApi({ baseUrl: config.hindsightApiUrl!, timeouts: { retain: 1000 } }),
 		banksSet: new Set(),
 		session: session as unknown as AgentSession,
@@ -178,6 +184,15 @@ async function refusals(...contents: string[]) {
 }
 
 describe("Hindsight retain outbox", () => {
+	it("sends a cross-project folder's writes untagged under its retain strategy", async () => {
+		const host = fixture({}, "session-x", [], { retainStrategy: "cross-project" });
+		await host.retain("call-x", "OStats PR #148 keeps [skip ci]");
+		await host.drain();
+		expect(accepted).toHaveLength(1);
+		expect(accepted[0].strategy).toBe("cross-project");
+		expect(accepted[0].tags).toBeUndefined();
+	});
+
 	it("persists a sanitized private event before acknowledging, without contacting the API", async () => {
 		const { tool } = fixture({ "hindsight.apiToken": "test-sensitive-bearer" });
 		const result = await tool.execute("call-1", {

@@ -62,6 +62,12 @@ describe("resolveSeedsForScope", () => {
 		);
 		expect(project).toMatchObject({ id: "project-conventions-omp", tags: ["project:omp"] });
 	});
+
+	it("seeds no project models for a cross-project folder's tagless scope", () => {
+		const seeds = resolveSeedsForScope({ bankId: bank, retainStrategy: "cross-project" }, "per-project-tagged");
+		expect(seeds.some(seed => seed.id.startsWith("project-"))).toBe(false);
+		expect(seeds.find(seed => seed.id === "user-preferences")?.tags).toEqual([]);
+	});
 });
 
 describe("resolveSeedsForScope maxTokens", () => {

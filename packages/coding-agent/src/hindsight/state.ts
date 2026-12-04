@@ -21,6 +21,7 @@ import {
 	ensureMentalModels,
 	MENTAL_MODEL_FIRST_TURN_DEADLINE_MS,
 	resolveSeedsForScope,
+	UNTAGGED_MODELS_ONLY,
 	tryLoadMentalModelsBlock,
 } from "./mental-models";
 import { countUserTurns, extractMessages, retentionStart } from "./transcript";
@@ -60,6 +61,7 @@ export interface HindsightSessionStateApi {
 	readonly client: HindsightClientApi;
 	readonly bankId: string;
 	readonly retainTags?: string[];
+	readonly retainStrategy?: string;
 	readonly recallTags?: string[];
 	readonly recallTagsMatch?: "any" | "all" | "any_strict" | "all_strict";
 	readonly config: HindsightConfig;
@@ -76,6 +78,8 @@ export interface HindsightSessionStateOptions {
 	bankId: string;
 	/** Tags on project-scoped retains (transcripts and tool writes) — non-empty in per-project-tagged mode. Global tool writes omit them. */
 	retainTags?: string[];
+	/** Server retain strategy for every retain — set only in a cross-project folder (see `BankScope.retainStrategy`). */
+	retainStrategy?: string;
 	/** Tag filter applied to every recall/reflect — non-empty in per-project-tagged mode. */
 	recallTags?: string[];
 	recallTagsMatch?: "any" | "all" | "any_strict" | "all_strict";
@@ -146,7 +150,13 @@ export class HindsightRetainQueue {
 		if (items.some(item => item.scope === "global")) state.assertGlobalRetainAvailable();
 		if (items.some(item => item.scope === "repo")) state.assertRepoRetainAvailable();
 		this.#pending += await this.#getOutbox().enqueue(
-			{ sessionId: state.sessionId, toolCallId, context: state.config.retainContext, tags: state.retainTags },
+			{
+				sessionId: state.sessionId,
+				toolCallId,
+				context: state.config.retainContext,
+				tags: state.retainTags,
+				strategy: state.retainStrategy,
+			},
 			items,
 		);
 		if (this.#pending >= RETAIN_FLUSH_BATCH_SIZE) {
@@ -302,6 +312,8 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 	bankId: string;
 	/** Tags on project-scoped retains (transcripts and tool writes) — non-empty in per-project-tagged mode. Global tool writes omit them. */
 	retainTags?: string[];
+	/** Server retain strategy for every retain — set only in a cross-project folder. */
+	retainStrategy?: string;
 	/** Tag filter applied to every recall/reflect — non-empty in per-project-tagged mode. */
 	recallTags?: string[];
 	recallTagsMatch?: "any" | "all" | "any_strict" | "all_strict";
@@ -355,6 +367,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 		this.client = options.client;
 		this.bankId = options.bankId;
 		this.retainTags = options.retainTags;
+		this.retainStrategy = options.retainStrategy;
 		this.recallTags = options.recallTags;
 		this.recallTagsMatch = options.recallTagsMatch;
 		this.config = options.config;
@@ -563,6 +576,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 					content: transcript,
 					context: this.config.retainContext,
 					tags: tags ?? [],
+					strategy: this.retainStrategy,
 					timestamp: sourceTimestamp,
 				});
 			} catch (err) {
@@ -582,6 +596,7 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 				context: this.config.retainContext,
 				metadata: { session_id: this.sessionId },
 				tags,
+				strategy: this.retainStrategy,
 				timestamp: sourceTimestamp,
 				async: true,
 				// Same mode as an outbox replay, so both paths overwrite the document identically.
@@ -907,7 +922,8 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			this.client,
 			this.bankId,
 			this.config.mentalModelMaxRenderChars,
-			this.recallTags,
+			// A cross-project folder recalls the whole bank but shows only untagged models, not every project's.
+			this.retainStrategy ? UNTAGGED_MODELS_ONLY : this.recallTags,
 		);
 		if (generation !== this.#mentalModelsLoadGeneration) return;
 		if (!result.ok) {
