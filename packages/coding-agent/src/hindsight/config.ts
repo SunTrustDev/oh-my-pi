@@ -16,6 +16,7 @@ import {
 	cfgHindsightBankMission,
 	cfgHindsightConversationTags,
 	cfgHindsightDebug,
+	cfgHindsightGlobalFolders,
 	cfgHindsightGlobalScope,
 	cfgHindsightGlobalTopicTags,
 	cfgHindsightMentalModelAutoSeed,
@@ -55,6 +56,8 @@ export interface HindsightConfig {
 	globalScope: boolean;
 	/** Tags added to recall in every project scope (`hindsight.globalTopicTags`), for facts the server tags by topic. */
 	globalTopicTags: string[];
+	/** Cross-project folders (`hindsight.globalFolders`, `~` allowed) whose `project:` tags join recall everywhere. */
+	globalFolders: string[];
 	bankMission: string;
 	retainMission: string | null;
 
@@ -117,6 +120,7 @@ export function loadHindsightConfig(settings: Settings): HindsightConfig {
 		productName: cfgHindsightProductName.get(settings) ?? null,
 		globalScope: cfgHindsightGlobalScope.get(settings),
 		globalTopicTags: [...cfgHindsightGlobalTopicTags.get(settings)],
+		globalFolders: [...cfgHindsightGlobalFolders.get(settings)],
 		bankMission: cfgHindsightBankMission.get(settings) ?? "",
 		retainMission: cfgHindsightRetainMission.get(settings) ?? null,
 

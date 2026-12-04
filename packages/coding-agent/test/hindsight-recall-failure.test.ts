@@ -13,6 +13,7 @@ const config = {
 	productName: null,
 	globalScope: false,
 	globalTopicTags: [],
+	globalFolders: [],
 	bankMission: "",
 	retainMission: null,
 	autoRecall: true,
