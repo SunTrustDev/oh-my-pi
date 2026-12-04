@@ -107,6 +107,17 @@ export const cfgHindsightProductName = register({
 	},
 });
 
+/**
+ * Tags recalled in every project scope. Pair with a bank `entity_labels` group flagged `tag: true`: the
+ * server then tags matching facts (e.g. `topic:homelab`) at extraction, whichever project's session they
+ * came from, and recall sees them everywhere while the rest of that session stays project-scoped.
+ */
+export const cfgHindsightGlobalTopicTags = register({
+	id: "hindsight.globalTopicTags",
+	type: "array",
+	default: [] as string[],
+});
+
 export const cfgHindsightGlobalScope = register({
 	id: "hindsight.globalScope",
 	type: "boolean",
