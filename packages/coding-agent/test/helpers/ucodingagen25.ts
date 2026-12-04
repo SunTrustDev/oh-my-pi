@@ -88,6 +88,7 @@ export const hindsightConfig = (overrides: Partial<HindsightConfig> = {}): Hinds
 	scoping: "global",
 	productName: null,
 	globalScope: false,
+	globalTopicTags: [],
 	bankMission: "",
 	retainMission: null,
 	autoRecall: true,
