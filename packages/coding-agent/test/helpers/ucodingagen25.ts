@@ -90,6 +90,7 @@ export const hindsightConfig = (overrides: Partial<HindsightConfig> = {}): Hinds
 	globalScope: false,
 	globalTopicTags: [],
 	globalFolders: [],
+	globalFolderStrategy: null,
 	bankMission: "",
 	retainMission: null,
 	autoRecall: true,

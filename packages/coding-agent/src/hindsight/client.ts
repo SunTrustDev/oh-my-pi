@@ -123,6 +123,8 @@ export interface RetainOptions extends HindsightRequestOptions {
 	async?: boolean;
 	tags?: string[];
 	updateMode?: UpdateMode;
+	/** Named retain strategy (a key of the bank's `retain_strategies`) for this item. */
+	strategy?: string;
 }
 
 export interface RetainBatchOptions extends HindsightRequestOptions {
@@ -329,6 +331,7 @@ export class HindsightApi implements HindsightClientApi {
 			documentId: options?.documentId,
 			tags: options?.tags,
 			updateMode: options?.updateMode,
+			strategy: options?.strategy,
 		});
 
 		return this.#request<RetainResponse>(

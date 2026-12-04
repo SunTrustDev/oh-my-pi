@@ -55,6 +55,11 @@ export interface BankScope {
 	recallTags?: string[];
 	/** Match mode for `recallTags`. Defaults to `any` so untagged ("global") memories surface too. */
 	recallTagsMatch?: RecallTagsMatch;
+	/**
+	 * Server retain strategy for this scope's retains. Set only for a cross-project folder
+	 * (`hindsight.globalFolders` with `hindsight.globalFolderStrategy`), whose scope has no tags at all.
+	 */
+	retainStrategy?: string;
 }
 
 /** Compose the prefixed base bank id (no project segment). */
@@ -114,14 +119,27 @@ function expandHome(folder: string): string | undefined {
 	return trimmed;
 }
 
+/** Resolved `hindsight.globalFolders`, `~` expanded. */
+function globalFolderPaths(config: HindsightConfig): string[] {
+	return config.globalFolders.map(expandHome).filter((folder): folder is string => folder !== undefined);
+}
+
 /** `project:` tags of `hindsight.globalFolders`, labelled exactly as a session in that folder would be. */
 function globalFolderTags(config: HindsightConfig): string[] {
-	const tags: string[] = [];
-	for (const folder of config.globalFolders) {
-		const expanded = expandHome(folder);
-		if (expanded) tags.push(`${PROJECT_TAG_PREFIX}${projectLabel(expanded)}`);
-	}
-	return tags;
+	return globalFolderPaths(config).map(folder => `${PROJECT_TAG_PREFIX}${projectLabel(folder)}`);
+}
+
+/** Comparable form of a folder path: resolved, without a trailing separator, case-folded on Windows. */
+function folderKey(folder: string): string {
+	const resolved = path.resolve(folder).replace(/[\\/]+$/, "");
+	return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+/** Whether `directory` is itself one of `hindsight.globalFolders` (not a folder below one). */
+function isGlobalFolder(config: HindsightConfig, directory: string): boolean {
+	if (!directory) return false;
+	const key = folderKey(directory);
+	return globalFolderPaths(config).some(folder => folderKey(folder) === key);
 }
 
 /**
@@ -144,6 +162,11 @@ export function computeBankScope(config: HindsightConfig, directory: string): Ba
 		case "per-project":
 			return { bankId: `${base}-${projectLabel(directory)}` };
 		case "per-project-tagged": {
+			// A cross-project folder holds no project of its own: retain untagged under the strategy,
+			// whose labels tag each fact with the project it is about, and recall the whole bank.
+			if (config.globalFolderStrategy && isGlobalFolder(config, directory)) {
+				return { bankId: base, retainStrategy: config.globalFolderStrategy };
+			}
 			const tags = [`${PROJECT_TAG_PREFIX}${projectLabel(directory)}`];
 			const product = productLabel(config);
 			if (product) tags.push(`${PRODUCT_TAG_PREFIX}${product}`);
