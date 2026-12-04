@@ -119,6 +119,17 @@ export const cfgHindsightGlobalTopicTags = register({
 	default: [] as string[],
 });
 
+/**
+ * Cross-project folders (e.g. `~`, `~/Projects`, `~/tmp`) whose sessions are not about one project. Their
+ * `project:<folder>` tags join recall in every project scope, so what those sessions retain is visible
+ * everywhere. `~` expands to the home folder, so one list works on machines with different user names.
+ */
+export const cfgHindsightGlobalFolders = register({
+	id: "hindsight.globalFolders",
+	type: "array",
+	default: [] as string[],
+});
+
 export const cfgHindsightGlobalScope = register({
 	id: "hindsight.globalScope",
 	type: "boolean",
