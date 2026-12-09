@@ -561,7 +561,9 @@ export class HindsightSessionState implements HindsightSessionStateApi {
 			transcript = windowTranscript;
 		}
 
-		const { conversationTags } = this.config;
+		// A cross-project folder retains untagged on purpose: the strategy labels facts with their product, and the
+		// rest stay untagged, which every project recalls. Conversation tags there would hide those facts.
+		const conversationTags = this.retainStrategy ? [] : this.config.conversationTags;
 		const tags = conversationTags.length
 			? [...new Set([...(this.retainTags ?? []), ...conversationTags])]
 			: this.retainTags;
