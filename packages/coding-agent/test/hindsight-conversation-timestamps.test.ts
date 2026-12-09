@@ -10,8 +10,13 @@ import type { SessionEntry } from "@oh-my-pi/pi-coding-agent/session/session-ent
 import { asGlobalFetch } from "./helpers/fetch-mock";
 import { hindsightConfig } from "./helpers/Ucodingagen27";
 
-function retainHarness(timestamp: string, settings = Settings.isolated(), retainTags?: string[]) {
-	const items: { content: string; timestamp: string; tags?: string[] }[] = [];
+function retainHarness(
+	timestamp: string,
+	settings = Settings.isolated(),
+	retainTags?: string[],
+	retainStrategy?: string,
+) {
+	const items: { content: string; timestamp: string; tags?: string[]; strategy?: string }[] = [];
 	vi.spyOn(globalThis, "fetch").mockImplementation(
 		asGlobalFetch(async (_url, init) => {
 			const body = JSON.parse(String(init?.body));
@@ -31,6 +36,7 @@ function retainHarness(timestamp: string, settings = Settings.isolated(), retain
 			conversationTags: loadHindsightConfig(settings).conversationTags,
 		}),
 		retainTags,
+		retainStrategy,
 		session: {
 			sessionId,
 			sessionManager: {
@@ -188,5 +194,13 @@ describe("Hindsight conversation tags", () => {
 		const { items, retain } = retainHarness(SESSION_START, settings);
 		await retain();
 		expect(items[0].tags).toEqual(["harness:omp"]);
+	});
+
+	it("keeps cross-project retains untagged so their unlabelled facts stay global", async () => {
+		const settings = Settings.isolated({ "hindsight.conversationTags": ["source:chat"] });
+		const { items, retain } = retainHarness(SESSION_START, settings, undefined, "cross-project");
+		await retain();
+		expect(items[0].tags).toBeUndefined();
+		expect(items[0].strategy).toBe("cross-project");
 	});
 });
