@@ -1673,6 +1673,7 @@ function isSyntheticDefault(doc: WatchdogConfigDoc): boolean {
 		advisor.enabled !== false &&
 		advisor.maxNotesPerUpdate === undefined &&
 		advisor.scope === undefined &&
-		advisor.includeReasoning === undefined
+		advisor.includeReasoning === undefined &&
+		advisor.coaching === undefined
 	);
 }

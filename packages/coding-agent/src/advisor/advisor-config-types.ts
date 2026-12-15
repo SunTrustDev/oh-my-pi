@@ -32,6 +32,8 @@ export interface AdvisorConfig {
 	scope?: AdvisorSessionScope;
 	/** Whether primary assistant thinking blocks are included in updates sent to this advisor (defaults to `true`). */
 	includeReasoning?: boolean;
+	/** Deliver concerns at the next continuing tool boundary, without steering the current step. */
+	coaching?: boolean;
 }
 
 /** Which level a `WATCHDOG.yml` lives at: the project root or the user agent dir. */
