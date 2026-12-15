@@ -184,6 +184,8 @@ So the advisor can steer and resume a run the agent ended on its own **while it 
 
 While an advisor update reviews work still in progress, `AdviseTool` defers `nit` and `concern` calls until a final boundary; only a `blocker` may interrupt partial work. Deferred notes pass the emission guard before reservation. A higher-severity note may displace a pending lower-severity note from the same review, but cannot displace notes from earlier reviews or retract routed advice. A final boundary flushes pending notes even when cadence skips a new review, without resetting the current review's budget.
 
+For implementation work, set `coaching: true` on a `WATCHDOG.yml` advisor. It can flag a concrete wrong turn before work finishes. At the next continuing tool boundary, pending concerns join the next model request as non-interrupting asides, even if `reviewInterval` skips that boundary. This does not schedule another review or wait for one. Blockers still steer immediately when allowed; nits stay deferred. A concern still pending at the final boundary follows normal terminal delivery. Plan mode keeps the normal review policy.
+
 ### Emission guard
 
 Each advisor has its own `AdvisorEmissionGuard` (`src/advisor/emission-guard.ts`) on the route from `AdviseTool` to the YieldQueue/steer channel. It enforces the system prompt's per-update non-blocker advice budget and no-repeat rules:
@@ -378,6 +380,7 @@ Fields:
 - `advisors[].syncBacklog`: optional `off`, `1`, `3`, `5`, or `strict`. Numeric thresholds may be unquoted YAML numbers. Omitted → inherit the current global `advisor.syncBacklog`; explicit `off` always disables waiting for this advisor. The editor shows the effective policy and offers `inherit` to remove an override.
 - `advisors[].scope`: optional `main`, `subagent`, or `all` (default `all`). Restricts which session kinds build this advisor: `main` attaches only to the top-level session, while `subagent` attaches only to advised spawned subagent sessions.
 - `advisors[].includeReasoning`: optional boolean, default `true`. When `false`, assistant `_thinking:_` blocks from the primary transcript are omitted from deltas sent to this advisor so reviews evaluate observable actions, tool I/O, and outputs without anchoring on the primary model's chain-of-thought.
+- `advisors[].coaching`: optional boolean, default `false`. With `reviewMode: turn`, deliver concerns during work without interrupting a tool batch. Use `syncBacklog: off` to keep reviews asynchronous.
 - `maxNotesPerUpdate` (top level or per advisor): accepted non-blocker notes per prompt update, default `4`. A per-advisor value overrides the top-level value, which overrides the `advisor.maxNotesPerUpdate` setting.
 - `advisors[].instructions`: this advisor's specialization, appended after the shared baseline. Both instruction fields expand `@path` imports like `WATCHDOG.md`.
 
