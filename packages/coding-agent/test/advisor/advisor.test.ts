@@ -565,6 +565,30 @@ describe("advisor", () => {
 			expect(delivered).toHaveLength(3);
 		});
 
+		it("keeps coaching concerns subject to budget, dedupe and immediate blocker escalation", async () => {
+			const delivered: string[] = [];
+			const tool = new AdviseTool(
+				(note, severity) => delivered.push(`${severity}: ${note}`),
+				new AdvisorEmissionGuard({ budgetPerUpdate: 1 }),
+				note => delivered.push(`aside: ${note}`),
+			);
+			tool.beginUpdate(true);
+			await tool.execute("a", { note: "The lock leaks.", severity: "concern" });
+			await tool.execute("b", { note: "The lock leaks.", severity: "blocker" });
+			expect(delivered).toEqual(["blocker: The lock leaks."]);
+			await tool.execute("c", { note: "Missing timeout.", severity: "nit" });
+			await tool.execute("d", { note: "Missing timeout.", severity: "concern" });
+			tool.flushCoachingConcerns();
+			await tool.execute("e", { note: "Extra concern.", severity: "concern" });
+			tool.beginUpdate(true);
+			await tool.execute("f", { note: "Missing timeout.", severity: "concern" });
+			await tool.execute("g", { note: "Rename the lock.", severity: "nit" });
+			tool.flushCoachingConcerns();
+			expect(delivered).toEqual(["blocker: The lock leaks.", "aside: Missing timeout."]);
+			tool.flushDeferredNotes();
+			expect(delivered.at(-1)).toBe("nit: Rename the lock.");
+		});
+
 		it("flushes every deferred concern past the per-update budget on a late catch-up (#10271)", async () => {
 			const { tool, notes, say } = adviseHarness();
 			const concerns = ["Scope navigation.", "BFS has no pill controls.", "Dispatched KeyboardEvent is untrusted."];

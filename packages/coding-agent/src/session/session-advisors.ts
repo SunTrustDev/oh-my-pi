@@ -839,6 +839,11 @@ export class SessionAdvisors {
 					.emitSessionEvent({ type: "advisor_catchup_end" })
 					.catch(err => logger.debug("advisor catch-up end notification failed", { err: String(err) }));
 			}
+			// The loop drains asides after this hook. A skipped review boundary still
+			// delivers coaching from the previous review, without waking a finished worker.
+			if (!terminalBoundary && !signal?.aborted && !this.#host.planModeState()?.enabled) {
+				for (const advisor of this.#advisors) advisor.adviseTool.flushCoachingConcerns();
+			}
 			// Window closed: deliver everything buffered during flush + catch-up
 			// wait as one merged message (one steer at most, else one card).
 			this.#flushAdvisorBoundaryNotes();
@@ -1379,6 +1384,7 @@ export class SessionAdvisors {
 			tier,
 			scope,
 			includeReasoning,
+			config.coaching ? "1" : "0",
 		].join("\u001f");
 	}
 
@@ -1458,9 +1464,14 @@ export class SessionAdvisors {
 			const adviseTool = new AdviseTool(
 				(note, severity, turn) => this.#routeAdvice(advisorRef, note, severity, turn),
 				emissionGuard,
+				config.coaching
+					? note => this.#host.yieldQueue.enqueue("advisor", { note, severity: "concern", advisor: advisorName })
+					: undefined,
 			);
 
-			const systemPrompt = [prompt.render(advisorSystemPrompt, { max_notes_per_update: budgetPerUpdate })];
+			const systemPrompt = [
+				prompt.render(advisorSystemPrompt, { max_notes_per_update: budgetPerUpdate, coaching: config.coaching }),
+			];
 			if (this.#advisorContextPrompt) systemPrompt.push(this.#advisorContextPrompt);
 			if (this.#advisorMemoryPrompt) systemPrompt.push(this.#advisorMemoryPrompt);
 			if (this.#advisorWatchdogPrompt) systemPrompt.push(this.#advisorWatchdogPrompt);

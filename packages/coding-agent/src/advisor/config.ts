@@ -73,6 +73,7 @@ const advisorEntrySchema = type({
 	"maxNotesPerUpdate?": "number",
 	"scope?": sessionScopeSchema,
 	"includeReasoning?": "boolean",
+	"coaching?": "boolean",
 });
 
 type AdvisorYamlEntry = typeof advisorEntrySchema.infer;
@@ -250,6 +251,7 @@ export async function discoverAdvisorConfigs(cwd: string, agentDir?: string): Pr
 				enabled: entry.enabled,
 				scope: entry.scope,
 				includeReasoning: entry.includeReasoning,
+				coaching: entry.coaching,
 				instructions: entryInstructions,
 			});
 		}
@@ -340,6 +342,7 @@ export async function loadWatchdogConfigFile(filePath: string): Promise<Watchdog
 		}
 		if (a.scope !== undefined) advisor.scope = a.scope;
 		if (a.includeReasoning !== undefined) advisor.includeReasoning = a.includeReasoning;
+		if (a.coaching !== undefined) advisor.coaching = a.coaching;
 		return advisor;
 	});
 	const doc: WatchdogConfigDoc = { advisors };
@@ -430,6 +433,7 @@ export function serializeWatchdogConfig(doc: WatchdogConfigDoc): string {
 			if (advisor.includeReasoning !== undefined) {
 				lines.push(`    includeReasoning: ${advisor.includeReasoning}`);
 			}
+			if (advisor.coaching !== undefined) lines.push(`    coaching: ${advisor.coaching}`);
 		}
 	}
 	return lines.length === 0 ? "" : `${lines.join("\n")}\n`;

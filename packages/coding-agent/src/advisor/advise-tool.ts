@@ -240,10 +240,12 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 	 *   note is emitted (live or deferred). Defaults to a stock
 	 *   {@link AdvisorEmissionGuard} (default budget
 	 *   {@link ADVISOR_DEFAULT_BUDGET_PER_UPDATE}).
+	 * @param onCoachingConcern Optional non-interrupting delivery at a continuing tool boundary.
 	 */
 	constructor(
 		private readonly onAdvice: (note: string, severity: AdviseDetails["severity"] | undefined, turn?: number) => void,
 		guard?: AdvisorEmissionGuard,
+		private readonly onCoachingConcern?: (note: string) => void,
 	) {
 		this.#guard = guard ?? new AdvisorEmissionGuard();
 	}
@@ -263,6 +265,21 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 		this.#coveredTurn = coveredTurn;
 		this.#guard.beginUpdate();
 		if (wasInProgress && !inProgress) this.#flushDeferred();
+	}
+
+	/** Reuse pending reservations so escalation to a blocker before the boundary cancels the aside. */
+	flushCoachingConcerns(): void {
+		if (!this.onCoachingConcern || !this.#deferredNotes.length) return;
+		let kept = 0;
+		for (const entry of this.#deferredNotes) {
+			if (entry.severity !== "concern") {
+				this.#deferredNotes[kept++] = entry;
+				continue;
+			}
+			this.#guard.markRouted(entry.note);
+			this.onCoachingConcern(entry.note);
+		}
+		this.#deferredNotes.length = kept;
 	}
 
 	/**

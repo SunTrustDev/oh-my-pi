@@ -236,6 +236,15 @@ describe("WATCHDOG.yml file round-trip", () => {
 		],
 		["an explicit empty tools list", { advisors: [{ name: "No Tools", tools: [] }, { name: "Default Tools" }] }],
 		[
+			"coaching opt-in",
+			{
+				advisors: [
+					{ name: "Coach", coaching: true },
+					{ name: "Review", coaching: false },
+				],
+			},
+		],
+		[
 			"explicit and absent enabled flags",
 			{ advisors: [{ name: "On", enabled: true }, { name: "Off", enabled: false }, { name: "Default" }] },
 		],

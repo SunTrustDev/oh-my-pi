@@ -27,6 +27,7 @@ interface AdvisorSessionOptions {
 	primary: MockModelOptions;
 	advisor: MockModelOptions;
 	settings: Record<string, unknown>;
+	coaching?: boolean;
 	/** Runs once, after the session's own hook, at the first primary turn end that will not continue. */
 	onTerminalTurnEnd: () => Promise<unknown>;
 }
@@ -65,6 +66,10 @@ function advisorSession(options: AdvisorSessionOptions) {
 		settings,
 		modelRegistry: createTestRegistry().modelRegistry,
 		advisorStreamFn: advisorMock.stream,
+		agentKind: options.coaching ? "sub" : "main",
+		advisorConfigs: options.coaching
+			? [{ name: "Coach", scope: "subagent", coaching: true, reviewInterval: 3, tools: [], includeReasoning: false }]
+			: undefined,
 	});
 	onDispose(() => session.dispose());
 	expect(session.setAdvisorEnabled(true)).toBe(true);
@@ -81,6 +86,38 @@ function advisorSession(options: AdvisorSessionOptions) {
 	const contexts = () => primaryMock.calls.map(call => JSON.stringify(call.context.messages));
 	return { session, agent, advise, contexts, advisorMock, adviceAccepted: adviceAccepted.promise };
 }
+
+it("delivers an asynchronous coaching concern on the next tool round even when cadence skips it", async () => {
+	const step = (id: string) => ({ content: [{ type: "toolCall" as const, id, name: "step", arguments: {} }] });
+	const fourth = hold(step("four"));
+	const review = hold({
+		content: [
+			{
+				type: "toolCall",
+				id: "coach",
+				name: "advise",
+				arguments: { note: "Missing rollback.", severity: "concern" },
+			},
+		],
+	});
+	const { session, agent, contexts, adviceAccepted, advisorMock } = advisorSession({
+		coaching: true,
+		settings: {},
+		primary: { responses: [step("one"), step("two"), step("three"), fourth.respond, { content: ["done"] }] },
+		advisor: { responses: [review.respond] },
+		onTerminalTurnEnd: async () => {},
+	});
+	const run = session.prompt("implement the transaction");
+	await Promise.all([review.reached, fourth.reached]);
+	review.release();
+	expect(await adviceAccepted).toBe(true);
+	expect(agent.peekSteeringQueue()).toHaveLength(0);
+	fourth.release();
+	await run;
+	await session.waitForIdle();
+	expect(contexts().map(context => context.split("Missing rollback.").length - 1)).toEqual([0, 0, 0, 0, 1]);
+	expect(advisorMock.calls).toHaveLength(1);
+});
 
 type Severity = "nit" | "concern" | "blocker";
 /** [late terminal severity, settings, live severity during the same-run continuation (none: no continuation), stop it] */
