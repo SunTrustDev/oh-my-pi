@@ -12,6 +12,7 @@ import { enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
 import { assertActEnabled, describeActDecision, describeExpectVerdict, isActEnabled } from "./act/decide";
 import { actInWindow, type ComputerCaller, expectInWindow, type WindowActOptions } from "./computer/act";
 import { type ComputerCallStep, isReadOnlyComputerCall, renderComputerCall } from "./computer/call";
+import { laneSchema, type LaneRequest, runFastLane } from "./computer/fast-lane";
 import {
 	type ComputerScreenshot,
 	type ComputerSessionSnapshot,
@@ -34,6 +35,7 @@ import {
 	cfgComputerTakeover,
 	cfgComputerDisplay,
 	cfgComputerEnabled,
+	cfgComputerFastLaneCursor,
 	cfgComputerMaxHeight,
 	cfgComputerMaxWidth,
 	cfgToolsMaxTimeout,
@@ -96,6 +98,7 @@ type ComputerParams =
 	| ComputerRunParams
 	| ComputerCallParams
 	| ComputerActParams
+	| LaneRequest
 	| ComputerExpectParams
 	| { action: "capabilities" }
 	| { action: "close" };
@@ -142,6 +145,7 @@ const getComputerParamsSchema: () => ComputerParamsSchema = once(() =>
 			"timeout?": type("number").describe("budget in seconds"),
 			"+": "reject",
 		})
+		.or(laneSchema)
 		.or({ action: "'capabilities'", "+": "reject" })
 		.or({ action: "'close'", "+": "reject" }),
 );
@@ -276,6 +280,8 @@ function describeComputerCall(parameters: unknown): string | undefined {
 			return `run(${parsed.fn !== undefined ? "fn" : (parsed.code?.trim().split("\n", 1)[0] ?? "")})`;
 		case "act":
 			return `desktop.window(${JSON.stringify(parsed.window)}).act(${JSON.stringify(parsed.intent)})`;
+		case "fastLane":
+			return `desktop.window(${JSON.stringify(parsed.window)}).fastLane(${parsed.steps.length} steps)`;
 		case "expect":
 			return `desktop.window(${JSON.stringify(parsed.window)}).expect(${JSON.stringify(parsed.condition)})`;
 		case "capabilities":
@@ -297,6 +303,21 @@ async function invokeComputer(
 		case "run":
 		case "call":
 			return await runComputer(session, controller, secureInputShown, params, context);
+		case "fastLane": {
+			const timeout = clampTimeout("computer", params.timeout, cfgToolsMaxTimeout.get(session.settings));
+			const value = await runFastLane(
+				session,
+				controller,
+				context,
+				{
+					...buildComputerSnapshot(session, controller, false),
+					fastLaneCursor: cfgComputerFastLaneCursor.get(session.settings),
+				},
+				params,
+				timeout * 1000,
+			);
+			return { content: [], details: { screenshots: [], value } satisfies ComputerPreludeDetails };
+		}
 		case "act": {
 			assertActEnabled(session, "win.act");
 			const options: WindowActOptions = { dryRun: params.dry_run === true };

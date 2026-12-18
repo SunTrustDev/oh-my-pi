@@ -84,7 +84,7 @@ function readQuoted(rest: string): [string, string] | undefined {
 }
 
 /** One `ax()` line: `- role "label" [ref=eN] app=App: "value" (disabled) (focused) actions=open,showMenu`. */
-function parseAxLine(line: string): ActNode | undefined {
+export function parseAxLine(line: string): ActNode | undefined {
 	const body = line.trimStart().replace(/^-[ \t]*/, "");
 	const role = /^[a-z][\w-]*/i.exec(body)?.[0];
 	if (!role) return undefined;

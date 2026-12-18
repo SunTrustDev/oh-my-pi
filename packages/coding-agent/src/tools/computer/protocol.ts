@@ -27,6 +27,8 @@ export interface ComputerSessionSnapshot {
 	agentCursor: boolean;
 	/** Omitted when the run leaves the cursor alone, as an inspection does. */
 	cursorAppearance?: CursorAppearance;
+	/** Only fast-lane runs set this; ordinary clicks retain the session cursor. */
+	fastLaneCursor?: boolean;
 	readOnly: boolean;
 	/** `computer.takeover`: when window input takes over rather than running in the background. */
 	takeover: ComputerTakeoverMode;

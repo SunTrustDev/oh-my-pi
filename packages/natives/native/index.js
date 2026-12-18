@@ -28,6 +28,7 @@ export const AudioPlayback = nativeBindings.AudioPlayback ?? missingNativeClass(
 export const ConsoleInputReader = nativeBindings.ConsoleInputReader ?? missingNativeClass("ConsoleInputReader");
 export const DesktopFrameFeed = nativeBindings.DesktopFrameFeed ?? missingNativeClass("DesktopFrameFeed");
 export const DesktopSession = adaptDesktopSession(nativeBindings.DesktopSession);
+export const DesktopWindowWatch = nativeBindings.DesktopWindowWatch ?? missingNativeClass("DesktopWindowWatch");
 export const DiffStream = nativeBindings.DiffStream ?? missingNativeClass("DiffStream");
 export const DirectoryWatcher = nativeBindings.DirectoryWatcher ?? missingNativeClass("DirectoryWatcher");
 export const EditSession = nativeBindings.EditSession ?? missingNativeClass("EditSession");
