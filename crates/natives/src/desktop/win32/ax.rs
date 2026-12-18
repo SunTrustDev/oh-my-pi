@@ -7,13 +7,14 @@ use std::{
 use uiautomation::{
 	UIAutomation, UIElement, UITreeWalker,
 	patterns::{
-		UIExpandCollapsePattern, UIInvokePattern, UILegacyIAccessiblePattern, UIRangeValuePattern,
-		UIScrollItemPattern, UIScrollPattern, UISelectionItemPattern, UISelectionPattern,
-		UITogglePattern, UIValuePattern,
+		UIExpandCollapsePattern, UIInvokePattern, UILegacyIAccessiblePattern, UIPattern,
+		UIPatternType, UIRangeValuePattern, UIScrollItemPattern, UIScrollPattern,
+		UISelectionItemPattern, UISelectionPattern, UITogglePattern, UIValuePattern,
 	},
 	types::{ControlType, ExpandCollapseState, Handle, Point, ScrollAmount, TreeScope, UIProperty},
 	variants::{Value, Variant},
 };
+use windows::Win32::UI::Accessibility::{UIA_E_ELEMENTNOTAVAILABLE, UIA_E_TIMEOUT};
 use windows_sys::Win32::{
 	Foundation::{HWND, POINT},
 	UI::WindowsAndMessaging::{
@@ -85,59 +86,6 @@ impl Win32Ax {
 
 	fn walker(&mut self) -> CoreResult<uiautomation::UITreeWalker> {
 		self.automation()?.get_raw_view_walker().map_err(ax_error)
-	}
-
-	/// Reads `element` in one request to its app and lists its children once.
-	/// The children are asked for one at a time, so no single request grows
-	/// with the app's list.
-	fn read_node(&mut self, element: &UIElement) -> CoreResult<(AxProps, Vec<UIElement>)> {
-		let automation = self.automation()?;
-		let request = automation.create_cache_request().map_err(ax_error)?;
-		for property in NODE_PROPERTIES {
-			request.add_property(property).map_err(ax_error)?;
-		}
-		let cached = element.build_updated_cache(&request).map_err(ax_error)?;
-		let control_type = cached.get_cached_control_type().map_err(ax_error)?;
-		let children = automation
-			.get_raw_view_walker()
-			.map_err(ax_error)?
-			.get_children(element)
-			.unwrap_or_default();
-		let native_role = control_type.to_string();
-		// UIA rectangles already use physical desktop pixels, the same
-		// native coordinate space as window metadata and capture geometry.
-		let bounds = cached
-			.get_cached_bounding_rectangle()
-			.ok()
-			.map(|rect| AxBounds {
-				x:      f64::from(rect.get_left()),
-				y:      f64::from(rect.get_top()),
-				width:  f64::from(rect.get_right()) - f64::from(rect.get_left()),
-				height: f64::from(rect.get_bottom()) - f64::from(rect.get_top()),
-			});
-		let props = AxProps {
-			#[cfg(test)]
-			read_as_fingerprint: None,
-			role: normalize_role_uia(&native_role),
-			native_role,
-			title: cached_text(&cached, UIProperty::Name),
-			value: cached_text(&cached, UIProperty::ValueValue)
-				.or_else(|| cached_text(&cached, UIProperty::LegacyIAccessibleValue)),
-			description: cached_text(&cached, UIProperty::HelpText),
-			url: None,
-			enabled: cached.is_cached_enabled().unwrap_or(false),
-			focused: cached.has_cached_keyboard_focus().unwrap_or(false),
-			bounds,
-			actions: actions(&cached, control_type),
-			child_count: u32::try_from(children.len()).unwrap_or(u32::MAX),
-			identity: None,
-			partial: false,
-			label_complete: false,
-			selected: None,
-			role_name: None,
-			unread_children: 0,
-		};
-		Ok((props, children))
 	}
 
 	/// Top-level window hosting `element`, found through the nearest ancestor
@@ -1490,73 +1438,186 @@ const fn coordinate_click_supported(control_type: ControlType) -> bool {
 	)
 }
 
-/// Everything [`AxProps`] reports of an element, fetched in one request:
-/// each property or pattern asked for alone is a round trip to the app.
-const NODE_PROPERTIES: [UIProperty; 14] = [
-	UIProperty::ControlType,
-	UIProperty::Name,
-	UIProperty::HelpText,
-	UIProperty::BoundingRectangle,
-	UIProperty::IsEnabled,
-	UIProperty::HasKeyboardFocus,
-	UIProperty::ValueValue,
-	UIProperty::LegacyIAccessibleValue,
-	UIProperty::LegacyIAccessibleDefaultAction,
-	UIProperty::IsInvokePatternAvailable,
-	UIProperty::IsTogglePatternAvailable,
-	UIProperty::IsSelectionItemPatternAvailable,
-	UIProperty::IsExpandCollapsePatternAvailable,
-	UIProperty::IsScrollItemPatternAvailable,
-];
+fn optional(value: Result<String, uiautomation::Error>) -> Option<String> {
+	value.ok().filter(|value| !value.is_empty())
+}
 
-/// Text `cached` holds for `property`; `None` when it is empty or the app
-/// failed to answer it.
-fn cached_text(cached: &UIElement, property: UIProperty) -> Option<String> {
-	match cached.get_cached_property_value(property).ok()?.get_value() {
-		Ok(Value::STRING(text)) if !text.is_empty() => Some(text),
+// Do not retry a hung provider or a vanished element with live calls.
+fn walk_failure(error: &uiautomation::Error) -> Option<DesktopError> {
+	match error.code() as u32 {
+		UIA_E_TIMEOUT => Some(DesktopError::timeout(error.to_string())),
+		UIA_E_ELEMENTNOTAVAILABLE => Some(DesktopError::stale_ref(error.to_string())),
 		_ => None,
 	}
 }
 
-fn cached_flag(cached: &UIElement, property: UIProperty) -> bool {
-	cached
-		.get_cached_property_value(property)
-		.and_then(|value| value.get_value())
-		.is_ok_and(|value| matches!(value, Value::BOOL(true)))
+/// Fetch metadata only for the node the bounded walk reached. A subtree request
+/// would run past maxDepth, the node budget and cancellation inside UIA.
+fn cache_node(
+	automation: &UIAutomation,
+	element: &UIElement,
+	bounds: WalkBounds,
+) -> uiautomation::Result<UIElement> {
+	let request = automation.create_cache_request()?;
+	request.set_tree_scope(TreeScope::Element)?;
+	request.set_tree_filter(automation.create_true_condition()?)?;
+	for property in [
+		UIProperty::ControlType,
+		UIProperty::Name,
+		UIProperty::HelpText,
+		UIProperty::IsEnabled,
+		UIProperty::HasKeyboardFocus,
+		UIProperty::IsPassword,
+		UIProperty::LegacyIAccessibleDefaultAction,
+	] {
+		request.add_property(property)?;
+	}
+	if bounds == WalkBounds::Read {
+		request.add_property(UIProperty::BoundingRectangle)?;
+	}
+	for pattern in [
+		UIPatternType::Invoke,
+		UIPatternType::Toggle,
+		UIPatternType::SelectionItem,
+		UIPatternType::ExpandCollapse,
+		UIPatternType::ScrollItem,
+		UIPatternType::LegacyIAccessible,
+		UIPatternType::Value,
+	] {
+		request.add_pattern(pattern)?;
+	}
+	element.build_updated_cache(&request)
 }
 
-fn actions(cached: &UIElement, control_type: ControlType) -> Vec<String> {
-	let can_invoke = cached_flag(cached, UIProperty::IsInvokePatternAvailable);
-	let can_toggle = cached_flag(cached, UIProperty::IsTogglePatternAvailable);
-	let can_select = cached_flag(cached, UIProperty::IsSelectionItemPatternAvailable);
-	let can_expand = cached_flag(cached, UIProperty::IsExpandCollapsePatternAvailable);
-	let can_legacy_press = cached_text(cached, UIProperty::LegacyIAccessibleDefaultAction).is_some();
-	let mut actions = Vec::with_capacity(8);
-	if can_invoke
-		|| can_toggle
-		|| can_select
-		|| can_legacy_press
-		|| (can_expand && control_type == ControlType::MenuItem)
-	{
-		actions.push("press".to_string());
+/// Only used while rendering a node. The registry keeps the original live
+/// handle.
+enum NodeRead<'a> {
+	Live(&'a UIElement),
+	Cached(&'a UIElement),
+}
+
+impl NodeRead<'_> {
+	fn pattern<T: UIPattern + TryFrom<windows::core::IUnknown, Error = uiautomation::Error>>(
+		&self,
+	) -> uiautomation::Result<T> {
+		match self {
+			Self::Live(element) => element.get_pattern(),
+			Self::Cached(element) => element.get_cached_pattern(),
+		}
 	}
-	if can_invoke {
-		actions.push("invoke".to_string());
+
+	fn actions(&self, control_type: ControlType) -> Vec<String> {
+		let can_invoke = self.pattern::<UIInvokePattern>().is_ok();
+		let can_toggle = self.pattern::<UITogglePattern>().is_ok();
+		let can_select = self.pattern::<UISelectionItemPattern>().is_ok();
+		let can_expand = self.pattern::<UIExpandCollapsePattern>().is_ok();
+		let can_legacy_press = self
+			.pattern::<UILegacyIAccessiblePattern>()
+			.and_then(|pattern| match self {
+				Self::Live(_) => pattern.get_default_action(),
+				Self::Cached(_) => pattern.get_cached_default_action(),
+			})
+			.is_ok_and(|action| !action.is_empty());
+		let mut actions = Vec::with_capacity(8);
+		if can_invoke
+			|| can_toggle
+			|| can_select
+			|| can_legacy_press
+			|| (can_expand && control_type == ControlType::MenuItem)
+		{
+			actions.push("press".to_string());
+		}
+		if can_invoke {
+			actions.push("invoke".to_string());
+		}
+		if can_toggle {
+			actions.push("toggle".to_string());
+		}
+		if can_expand {
+			actions.push("expand".to_string());
+			actions.push("collapse".to_string());
+		}
+		if can_select {
+			actions.push("select".to_string());
+		}
+		if self.pattern::<UIScrollItemPattern>().is_ok() {
+			actions.push("scrollintoview".to_string());
+		}
+		actions
 	}
-	if can_toggle {
-		actions.push("toggle".to_string());
+
+	// Never prefetch values: check the password flag before either live getter.
+	fn value(&self) -> Option<String> {
+		let password = match self {
+			Self::Live(element) => element.is_password(),
+			Self::Cached(element) => element.is_cached_password(),
+		};
+		if password.unwrap_or(true) {
+			return None;
+		}
+		optional(
+			self
+				.pattern::<UIValuePattern>()
+				.and_then(|pattern| pattern.get_value()),
+		)
+		.or_else(|| {
+			optional(
+				self
+					.pattern::<UILegacyIAccessiblePattern>()
+					.and_then(|pattern| pattern.get_value()),
+			)
+		})
 	}
-	if can_expand {
-		actions.push("expand".to_string());
-		actions.push("collapse".to_string());
+
+	fn props(&self, bounds: WalkBounds) -> CoreResult<AxProps> {
+		let control_type = match self {
+			Self::Live(element) => element.get_control_type(),
+			Self::Cached(element) => element.get_cached_control_type(),
+		}
+		.map_err(|error| walk_failure(&error).unwrap_or_else(|| ax_error(error)))?;
+		let native_role = control_type.to_string();
+		let (title, description, enabled, focused) = match self {
+			Self::Live(e) => (e.get_name(), e.get_help_text(), e.is_enabled(), e.has_keyboard_focus()),
+			Self::Cached(e) => (
+				e.get_cached_name(),
+				e.get_cached_help_text(),
+				e.is_cached_enabled(),
+				e.has_cached_keyboard_focus(),
+			),
+		};
+		let rect = match (bounds, self) {
+			(WalkBounds::Skip, _) => None,
+			(_, Self::Live(e)) => e.get_bounding_rectangle().ok(),
+			(_, Self::Cached(e)) => e.get_cached_bounding_rectangle().ok(),
+		};
+		// UIA rectangles use physical desktop pixels, like capture geometry.
+		Ok(AxProps {
+			#[cfg(test)]
+			read_as_fingerprint: None,
+			role: normalize_role_uia(&native_role),
+			native_role,
+			title: optional(title),
+			value: self.value(),
+			description: optional(description),
+			url: None,
+			enabled: enabled.unwrap_or(false),
+			focused: focused.unwrap_or(false),
+			bounds: rect.map(|rect| AxBounds {
+				x:      f64::from(rect.get_left()),
+				y:      f64::from(rect.get_top()),
+				width:  f64::from(rect.get_right()) - f64::from(rect.get_left()),
+				height: f64::from(rect.get_bottom()) - f64::from(rect.get_top()),
+			}),
+			actions: self.actions(control_type),
+			child_count: 0,
+			identity: None,
+			partial: false,
+			label_complete: false,
+			selected: None,
+			role_name: None,
+			unread_children: 0,
+		})
 	}
-	if can_select {
-		actions.push("select".to_string());
-	}
-	if cached_flag(cached, UIProperty::IsScrollItemPatternAvailable) {
-		actions.push("scrollintoview".to_string());
-	}
-	actions
 }
 
 fn pattern_value(element: &UIElement) -> Option<String> {
@@ -1624,17 +1685,59 @@ impl AxBackend for Win32Ax {
 	}
 
 	fn props(&mut self, handle: &AxHandle) -> CoreResult<AxProps> {
-		Ok(self.read_node(Self::element(handle)?)?.0)
+		let element = Self::element(handle)?;
+		let mut props = NodeRead::Live(element).props(WalkBounds::Read)?;
+		props.child_count = self
+			.walker()?
+			.get_children(element)
+			.map_or(0, |children| children.len().min(u32::MAX as usize) as u32);
+		Ok(props)
 	}
 
 	fn walk_node(
 		&mut self,
 		handle: &AxHandle,
-		_bounds: WalkBounds,
-		_max_children: u32,
+		bounds: WalkBounds,
+		max_children: u32,
 	) -> CoreResult<(AxProps, Vec<AxHandle>)> {
-		let (props, children) = self.read_node(Self::element(handle)?)?;
-		Ok((props, children.into_iter().map(uia_handle).collect()))
+		let element = Self::element(handle)?;
+		let automation = self.automation()?;
+		let mut props = match cache_node(&automation, element, bounds) {
+			Ok(cached) => NodeRead::Cached(&cached).props(bounds),
+			Err(error) => {
+				if let Some(failure) = walk_failure(&error) {
+					return Err(failure);
+				}
+				// Some providers support live reads but reject BuildUpdatedCache.
+				NodeRead::Live(element).props(bounds)
+			},
+		}?;
+		// get_children conflates failed reads with an empty list. A null
+		// interface with S_OK is the only normal end of a raw sibling walk.
+		let walker = automation.get_raw_view_walker().map_err(ax_error)?;
+		let mut handles = Vec::new();
+		let mut next = walker.get_first_child(element);
+		loop {
+			match next {
+				Ok(child) => {
+					control::check()?;
+					next = walker.get_next_sibling(&child);
+					if props.child_count < max_children {
+						handles.push(uia_handle(child));
+					}
+					props.child_count += 1;
+				},
+				Err(error) => {
+					if let Some(failure) = walk_failure(&error) {
+						return Err(failure);
+					}
+					props.partial = error.code() != 0;
+					break;
+				},
+			}
+		}
+		props.unread_children = props.child_count.saturating_sub(max_children);
+		Ok((props, handles))
 	}
 
 	fn children(&mut self, handle: &AxHandle) -> CoreResult<Vec<AxHandle>> {
@@ -1958,8 +2061,81 @@ mod tests {
 		}
 	}
 
+	// Parallel ElementFromHandle calls against our own fixtures race during
+	// UIA provider startup (E_FAIL). Only serialize these in-process tests.
+	static UIA_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+	#[test]
+	fn walk_reads_fresh_button_state_and_keeps_actions_live() {
+		let _guard = UIA_FIXTURE.lock().unwrap();
+		let fixture = ButtonThread::new();
+		let (parent, pushed) = fixture.run(|| {
+			let parent = button_parent();
+			let pushed = button(parent, "BUTTON", BS_PUSHBUTTON as u32);
+			record(pushed);
+			(parent as usize, pushed as usize)
+		});
+		let mut ax = Win32Ax::new();
+		let automation = ax.automation().unwrap();
+		let element = automation
+			.element_from_handle(Handle::from(pushed as isize))
+			.unwrap();
+		let cached = cache_node(&automation, &element, WalkBounds::Read).unwrap();
+		let props = NodeRead::Cached(&cached).props(WalkBounds::Read).unwrap();
+		let handle = uia_handle(element);
+		let live = ax.props(&handle).unwrap();
+		assert_eq!(props.title.as_deref(), Some("b"));
+		assert_eq!(props.actions, live.actions);
+		assert!(props.actions.iter().any(|a| a == "press"));
+		assert!(props.enabled);
+		assert_eq!(props.bounds.unwrap().width, live.bounds.unwrap().width);
+		fixture.run(move || {
+			// SAFETY: the fixture thread owns this button.
+			unsafe { EnableWindow(pushed as HWND, 0) };
+		});
+		let (changed, _) = ax.walk_node(&handle, WalkBounds::Skip, 0).unwrap();
+		assert!(!changed.enabled);
+		assert!(changed.bounds.is_none());
+		fixture.run(move || {
+			// SAFETY: the fixture thread owns this button.
+			unsafe { EnableWindow(pushed as HWND, 1) };
+		});
+		ax.perform(&handle, "press").unwrap();
+		assert_eq!(fixture.run(clicks), 1);
+		// SAFETY: the fixture thread owns the parent and its children.
+		fixture.run(move || unsafe { DestroyWindow(parent as HWND) });
+	}
+
+	#[test]
+	fn walk_reads_edit_values_but_not_passwords() {
+		let _guard = UIA_FIXTURE.lock().unwrap();
+		use windows_sys::Win32::UI::WindowsAndMessaging::ES_PASSWORD;
+		let fixture = ButtonThread::new();
+		let (parent, plain, password) = fixture.run(|| {
+			let parent = button_parent();
+			(
+				parent as usize,
+				button(parent, "EDIT", 0) as usize,
+				button(parent, "EDIT", ES_PASSWORD as u32) as usize,
+			)
+		});
+		let mut ax = Win32Ax::new();
+		let automation = ax.automation().unwrap();
+		for (address, expected) in [(plain, Some("b")), (password, None)] {
+			let element = automation
+				.element_from_handle(Handle::from(address as isize))
+				.unwrap();
+			let cached = cache_node(&automation, &element, WalkBounds::Skip).unwrap();
+			assert_eq!(NodeRead::Cached(&cached).value().as_deref(), expected);
+			assert_eq!(ax.props(&uia_handle(element)).unwrap().value.as_deref(), expected);
+		}
+		// SAFETY: the fixture thread owns the parent and its children.
+		fixture.run(move || unsafe { DestroyWindow(parent as HWND) });
+	}
+
 	#[test]
 	fn native_buttons_are_pressed_by_their_click_message_and_never_behind_a_dialog() {
+		let _guard = UIA_FIXTURE.lock().unwrap();
 		let fixture = ButtonThread::new();
 		let (parent_id, pushed_id) = fixture.run(|| {
 			let parent = button_parent();
@@ -1997,6 +2173,7 @@ mod tests {
 
 	#[test]
 	fn find_looks_a_control_up_once_and_reads_it_whole() {
+		let _guard = UIA_FIXTURE.lock().unwrap();
 		let fixture = ButtonThread::new();
 		let (parent_id, button_id) = fixture.run(|| {
 			let parent = button_parent();
