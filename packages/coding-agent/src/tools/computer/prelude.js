@@ -279,6 +279,15 @@
 		write: text => callValue([step("clipboard.write", [text])]),
 	});
 	computer.run = async (fnOrCode, options) => {
+		if (Array.isArray(fnOrCode)) {
+			const opts = validateOptions("computer.run", options);
+			const message = unknownOptionsMessage(opts, ["window", "goal", "providers", "timeout"], "computer.run");
+			if (message) throw new TypeError(message);
+			if (!opts.window) throw new TypeError("computer.run(steps) requires a window");
+			const { id: window, app, pid, title } = opts.window;
+			const details = await invoke("run", { ...opts, window, app, pid, title, steps: fnOrCode });
+			return details.value;
+		}
 		if (typeof fnOrCode !== "function" && typeof fnOrCode !== "string") {
 			throw new TypeError("computer.run() expects a function or code string");
 		}

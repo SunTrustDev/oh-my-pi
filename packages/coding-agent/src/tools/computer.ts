@@ -12,7 +12,7 @@ import { enforceInlineByteCap, saveOutputArtifact } from "./streaming-output";
 import { assertActEnabled, describeActDecision, describeExpectVerdict, isActEnabled } from "./act/decide";
 import { actInWindow, type ComputerCaller, expectInWindow, type WindowActOptions } from "./computer/act";
 import { type ComputerCallStep, isReadOnlyComputerCall, renderComputerCall } from "./computer/call";
-import { laneSchema, type LaneRequest, runFastLane } from "./computer/fast-lane";
+import { type DesktopPlan, laneSchema, type LaneRequest, planSchema, runFastLane } from "./computer/fast-lane";
 import {
 	type ComputerScreenshot,
 	type ComputerSessionSnapshot,
@@ -96,6 +96,7 @@ interface ComputerExpectParams {
 
 type ComputerParams =
 	| ComputerRunParams
+	| DesktopPlan
 	| ComputerCallParams
 	| ComputerActParams
 	| LaneRequest
@@ -145,6 +146,7 @@ const getComputerParamsSchema: () => ComputerParamsSchema = once(() =>
 			"timeout?": type("number").describe("budget in seconds"),
 			"+": "reject",
 		})
+		.or(planSchema)
 		.or(laneSchema)
 		.or({ action: "'capabilities'", "+": "reject" })
 		.or({ action: "'close'", "+": "reject" }),
@@ -184,7 +186,9 @@ export function computerApproval(args: unknown): ToolApprovalDecision {
 	}
 	if (args.action === "expect") return "read";
 	if (args.action === "act") return "dry_run" in args && args.dry_run === true ? "read" : "exec";
-	return args.action === "run" && "read_only" in args && args.read_only === true ? "read" : "exec";
+	return args.action === "run" && !("steps" in args) && "read_only" in args && args.read_only === true
+		? "read"
+		: "exec";
 }
 
 /**
@@ -277,6 +281,7 @@ function describeComputerCall(parameters: unknown): string | undefined {
 					: undefined;
 			})}`;
 		case "run":
+			if ("steps" in parsed) return `run(${parsed.steps.length} desktop steps)`;
 			return `run(${parsed.fn !== undefined ? "fn" : (parsed.code?.trim().split("\n", 1)[0] ?? "")})`;
 		case "act":
 			return `desktop.window(${JSON.stringify(parsed.window)}).act(${JSON.stringify(parsed.intent)})`;
@@ -300,10 +305,11 @@ async function invokeComputer(
 	throwIfAborted(context.signal);
 
 	switch (params.action) {
-		case "run":
 		case "call":
 			return await runComputer(session, controller, secureInputShown, params, context);
+		case "run":
 		case "fastLane": {
+			if (!("steps" in params)) return await runComputer(session, controller, secureInputShown, params, context);
 			const timeout = clampTimeout("computer", params.timeout, cfgToolsMaxTimeout.get(session.settings));
 			const value = await runFastLane(
 				session,
@@ -316,7 +322,8 @@ async function invokeComputer(
 				params,
 				timeout * 1000,
 			);
-			return { content: [], details: { screenshots: [], value } satisfies ComputerPreludeDetails };
+			const result = params.action === "run" ? { route: "fastLane", ...value } : value;
+			return { content: [], details: { screenshots: [], value: result } satisfies ComputerPreludeDetails };
 		}
 		case "act": {
 			assertActEnabled(session, "win.act");

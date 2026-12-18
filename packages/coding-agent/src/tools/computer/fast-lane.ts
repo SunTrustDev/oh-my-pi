@@ -6,7 +6,7 @@ import type { ToolSession } from "../index";
 import { renderFunctionRun } from "../run-code";
 import { ToolError, throwIfAborted } from "../tool-errors";
 import { parseAxLine } from "./act";
-import { desktopDecision, type DesktopDecision } from "./desktop-decision";
+import { desktopDecision, type DesktopDecision, desktopModel } from "./desktop-decision";
 import type { ComputerSessionSnapshot } from "./protocol";
 import type { ComputerController } from "./supervisor";
 
@@ -22,18 +22,19 @@ const stepSchema = type({ from: label, expect: label, press: label, "+": "reject
 	.or({ from: label, expect: label, allow: label.array(), "+": "reject" })
 	.or({ from: label, expect: label, region: rectangle, "+": "reject" })
 	.or({ from: label, stop: "true", "+": "reject" });
-export const laneSchema = type({
-	action: "'fastLane'",
+const planFields = {
 	window: label,
 	pid: "number.integer > 0",
 	app: label,
 	title: "string",
-	goal: label,
 	steps: stepSchema.array(),
 	"providers?": label.array(),
 	"timeout?": "number > 0",
 	"+": "reject",
-});
+} as const;
+export const planSchema = type({ ...planFields, action: "'run'", "goal?": label });
+export const laneSchema = type({ ...planFields, action: "'fastLane'", goal: label });
+export type DesktopPlan = typeof planSchema.infer;
 export type LaneRequest = typeof laneSchema.infer;
 type Step = typeof stepSchema.infer;
 type View = { tree: string; bounds: string; image?: string; width?: number; height?: number };
@@ -89,24 +90,46 @@ export function allowedStep(step: Step, tree: string, decision: DesktopDecision)
 	return hit ? { ...decision, label: hit.name } : undefined;
 }
 
+// Bound one delegation, not the entire task. Never silently split a plan:
+// after the checkpoint the caller must inspect the window and plan again.
+const MAX_STEPS = 12;
+
+function ineligible(plan: DesktopPlan | LaneRequest) {
+	const { window, steps } = plan;
+	if (process.platform !== "win32" || !/^\d+$/.test(window)) return "Requires one Windows window";
+	if (!steps.length || steps.length > MAX_STEPS) return `Requires 1–${MAX_STEPS} steps per plan`;
+	for (const [i, step] of steps.entries()) {
+		const prev = steps[i - 1];
+		if (
+			(prev && (!("expect" in prev) || prev.expect !== step.from)) ||
+			("stop" in step ? i !== steps.length - 1 : step.from === step.expect)
+		)
+			return "Desktop transitions must be contiguous and change state; stop is terminal";
+		if ("allow" in step && !step.allow.length) return "A guided button choice needs an allowlist";
+	}
+}
+
 export async function runFastLane(
 	session: ToolSession,
 	controller: ComputerController,
 	context: EvalPreludeContext,
 	snapshot: ComputerSessionSnapshot,
-	params: LaneRequest,
+	params: DesktopPlan | LaneRequest,
 	timeoutMs: number,
 ) {
 	const { window, pid, app, title, goal, steps, providers = [] } = params;
-	if (process.platform !== "win32" || !/^\d+$/.test(window) || !steps.length || steps.length > 12)
-		throw new ToolError("fastLane requires one Windows window and 1–12 bounded steps");
-	for (const [i, s] of steps.entries()) {
-		const prev = steps[i - 1];
-		if (
-			(prev && (!("expect" in prev) || prev.expect !== s.from)) ||
-			("stop" in s ? i !== steps.length - 1 : s.from === s.expect)
-		)
-			throw new ToolError("Desktop transitions must be contiguous and change state; stop is terminal");
+	const reason = ineligible(params);
+	if (reason) throw new ToolError(`${reason}; no input sent`);
+	// Refuse a mixed plan before even its deterministic prefix if the primary
+	// cannot handle all requested observations. Recheck at each model call.
+	if (steps.some(s => "allow" in s || "region" in s)) {
+		if (!goal?.trim()) throw new ToolError("Guided desktop steps require a goal; no input sent");
+		desktopModel(
+			session,
+			providers,
+			"desktop",
+			steps.some(s => "region" in s),
+		);
 	}
 	const owner = { window, pid, app, title };
 	const deadlineSignal = AbortSignal.timeout(timeoutMs);
@@ -149,7 +172,9 @@ export async function runFastLane(
 				throw new ToolError("Desktop precondition failed");
 			const observed = performance.now();
 			let decision: DesktopDecision, model: string | undefined;
-			if ("press" in s) {
+			if ("stop" in s && params.action === "run") {
+				decision = { action: "STOP" };
+			} else if ("press" in s) {
 				const [target] = candidates(before.items, [s.press]);
 				if (!target?.ref) throw new ToolError("Expected one enabled desktop button");
 				decision = { action: "REF", ref: target.ref };

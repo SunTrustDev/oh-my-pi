@@ -483,8 +483,18 @@ def _make_computer():
             """Live accessibility element by its `[ref=eN]` tag: await it, or call element methods on it."""
             return _ElementRef(ref)
 
-        async def run(self, code, *, read_only=None, timeout=None):
-            """Run a JavaScript code string in the persistent desktop session and return its value."""
+        async def run(self, code, *, read_only=None, timeout=None, window=None, goal=None, providers=None):
+            """Run a JavaScript string or a verified transition list on one window."""
+            if isinstance(code, list):
+                if not isinstance(window, _Window) or read_only is not None:
+                    raise TypeError("computer.run(steps) requires a window and cannot take read_only")
+                details = await _invoke("run", {
+                    "window": window.id, "app": window.app, "pid": window.pid, "title": window.title,
+                    "steps": code, "goal": goal, "providers": providers, "timeout": timeout,
+                })
+                return details.get("value")
+            if window is not None or goal is not None or providers is not None:
+                raise TypeError("window, goal and providers require a desktop step list")
             if not isinstance(code, str):
                 raise TypeError("computer.run() expects a JavaScript code string")
             details = await _invoke(

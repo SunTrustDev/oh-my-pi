@@ -861,6 +861,7 @@ describe("computer prelude", () => {
 		for (const [parameters, approval] of [
 			[{ action: "run", code: "1", read_only: true }, "read"],
 			[{ action: "run", code: "1", read_only: false }, "exec"],
+			[{ action: "run", steps: [], read_only: true }, "exec"],
 			[call(["windows"]), "read"],
 			[call(["window", "42"], ["ax"]), "read"],
 			[call(["ref", "e1"], ["press"]), "exec"],
@@ -1328,6 +1329,93 @@ describe("computer prelude", () => {
 			["axPerform", "e1", "press"],
 		]);
 	});
+
+	it("rejects mixed execution and inspection plans before any input", async () => {
+		const native = new FakeNativeSession();
+		const run = jsWorker(native);
+		const steps = [{ from: "One", press: "Next", expect: "Two" }];
+		for (const opt of ["read_only:true", "args:[]", "takeover:true"]) {
+			await expect(
+				run(`(async()=>computer.run(${JSON.stringify(steps)},{window:await computer.window(42),${opt}}))()`),
+			).rejects.toThrow();
+		}
+		const session = toolSession();
+		const prelude = workerPrelude(session, native);
+		for (const extra of [{ code: "return 1" }, { read_only: true }, { fn: "() => 1" }]) {
+			await expect(
+				prelude.invoke(
+					{ action: "run", window: "42", app: "Code", pid: 123, title: "Editor", steps, ...extra },
+					{ session, toolCallId: "mixed-plan" },
+				),
+			).rejects.toThrow("invalid arguments");
+		}
+	});
+
+	if (process.platform === "win32") {
+		function wizard() {
+			const native = new FakeNativeSession();
+			let page = 0;
+			native.listWindows = async () => [{ ...windowFixture, pid: process.pid }];
+			native.axSnapshot = async () => ({
+				text: `- statictext "Page ${page}" [ref=e2]\n- button "Next" [ref=e1]`,
+			});
+			native.axNode = async () => ({ ...axNode, title: "Next" });
+			native.axPerform = async (ref, action) => {
+				if (ref !== "e1" || action !== "press") throw new Error("Unexpected input");
+				page++;
+			};
+			return { native, page: () => page };
+		}
+		const pages = Array.from({ length: 13 }, (_, i) => ({
+			from: `Page ${i}`,
+			press: "Next",
+			expect: `Page ${i + 1}`,
+		}));
+		const plan = (steps: unknown[]) =>
+			`(async()=>computer.run(${JSON.stringify(steps)},{window:await computer.window(42)}))()`;
+
+		it("routes normal runs through verification for twelve transitions, never silently chunks thirteen", async () => {
+			const { native, page } = wizard();
+			const run = jsWorker(native);
+			for (const invalid of [[], pages, [pages[0], pages[2]], [{ from: "Page 0", stop: true }, pages[0]]]) {
+				await expect(run(plan(invalid))).rejects.toThrow("no input sent");
+			}
+			expect(page()).toBe(0);
+			const result = await run(plan(pages.slice(0, 12)));
+			expect(result).toMatchObject({ route: "fastLane", status: "verified" });
+			expect(result.trace.map((row: { verified: string }) => row.verified)).toEqual(pages.slice(1).map(s => s.from));
+			expect(page()).toBe(12);
+			expect(await run('computer.run("return 21 * 2")')).toBe(42);
+		});
+
+		it("preflights guided steps and never retries a partially delivered action", async () => {
+			const { native, page } = wizard();
+			const run = jsWorker(native);
+			const mixed = [pages[0], { from: "Page 1", allow: ["Next"], expect: "Page 2" }];
+			await expect(run(plan(mixed).replace("{window:", '{goal:"Navigate",window:'))).rejects.toThrow(
+				"explicitly authorized provider",
+			);
+			expect(page()).toBe(0);
+			const send = native.axPerform;
+			native.axPerform = async (ref, action) => {
+				await send(ref, action);
+				throw new Error("AxUnconfirmed: delivery uncertain");
+			};
+			await expect(run(plan(pages.slice(0, 2)))).rejects.toThrow("delivery uncertain");
+			expect(page()).toBe(1);
+		});
+
+		it("routes Python plans and returns a terminal stop locally, without another press or a model", async () => {
+			const { native, page } = wizard();
+			const result = await pyWorker(native)([
+				"win = await computer.window(42)",
+				`result = await computer.run([${JSON.stringify(pages[0])}, {"from":"Page 1","stop":True}], window=win)`,
+				'print(result["route"],result["status"],result["reason"],result["trace"][0]["verified"])',
+			]);
+			expect(result.output.trim()).toBe("fastLane stopped STOP Page 1");
+			expect(page()).toBe(1);
+		});
+	}
 
 	it("uses the chosen window's metadata and AX tree to act on a control", async () => {
 		const native = new FakeNativeSession();
