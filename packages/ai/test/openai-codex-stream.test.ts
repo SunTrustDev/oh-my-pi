@@ -1338,6 +1338,26 @@ describe("openai-codex streaming", () => {
 		expect(result.content.find(block => block.type === "text")?.text).toBe("Hello after retry");
 	});
 
+	it.each([
+		["thinking", { type: "reasoning", id: "rs_1", summary: [] }],
+		["text", message("msg_1", "in_progress")],
+	] as const)("preserves the queued %s_end partial across a replay", async (kind, item) => {
+		vi.spyOn(scheduler, "wait").mockResolvedValue(undefined);
+		const fetch = captureFetch((_request, index) =>
+			sseResponse(index === 0 ? toSse([itemAdded(item, 0)]) : createCompletedCodexSse("Recovered")),
+		);
+		const stream = streamOpenAICodexResponses(createSseTestModel(), createCodexTestContext(), {
+			apiKey: createCodexTestToken(),
+			fetch,
+		});
+		const events: AssistantMessageEvent[] = [];
+		for await (const event of stream) events.push(event);
+		const end = events.find(event => event.type === `${kind}_end`);
+		if (!end || (end.type !== "thinking_end" && end.type !== "text_end")) throw new Error("Missing block end");
+		expect(end.partial.content[end.contentIndex]).toMatchObject({ type: kind, [kind]: "" });
+		expect((await stream.result()).content).toEqual([expect.objectContaining({ type: "text", text: "Recovered" })]);
+	});
+
 	it("stops reading SSE responses after a terminal response event", async () => {
 		const { result } = await runCodexSseEvents([
 			...codexResponseEvents({ text: "Hello", terminalType: "response.done" }),
