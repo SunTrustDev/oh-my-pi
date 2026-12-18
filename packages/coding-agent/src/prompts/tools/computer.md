@@ -93,10 +93,11 @@ Control the host desktop from JavaScript or Python Eval with the global `compute
   hold input for 0–100 seconds and release it on every exit.
   `drag(points, {keys?, modifiers?, takeover?})` supports Space-drag and other held-key gestures. Do not invent cross-call key-down/button-down state.
 {% endif %}
-- Windows only, direct Eval window helper (not inside `computer.run`): `await win.fastLane({goal,steps,providers,timeout})` (Python: `win.fast_lane(goal, steps, providers=..., timeout=...)`). Background only. Use for 1–12 reversible, pre-authorized transitions in one exact window. Never batch consequential actions, secrets or approval gates.
+- Windows: use `await computer.run(steps, {window:win, goal, providers, timeout})` (Python: `await computer.run(steps, window=win, goal=..., providers=..., timeout=...)`) for known reversible transitions. The host automatically selects the background fast lane and returns `{route:"fastLane",status,trace}`. Use one exact window; never batch consequential actions, secrets or approval gates. The direct `win.fastLane({goal,steps,providers,timeout})` / `win.fast_lane(goal, steps, providers=..., timeout=...)` helper is also available.
+  - Example: `await computer.run([{from:"Preview closed",press:"Preview",expect:"Preview ready"}], {window:win})`. A plan takes 1–12 entries including a terminal stop. A longer plan is rejected before input. Inspect fresh state before planning another batch. A failed plan returns control to you, never retries via another input route. Ordinary code and direct calls are not rewritten.
 - `computer.fastLaneCursor` animates fast-lane pixel clicks when `computer.agentCursor` is on. Off by default; neither setting changes the coverage check or input permissions.
   - Each step names exact static text `from`, new static text `expect` replacing it, and one of `press:"Unique button"` (no inference), `allow:["Safe button A","Safe button B"]` (model chooses), or `region:{x,y,width,height}` (model chooses a point in an exclusively safe canvas area). Each next `from` must equal the preceding `expect`. Optional final `{from,stop:true}` permits no input.
-  - Model steps require `modelRoles.desktop` and explicit `providers` authorized for the goal, labels and, for `region`, **the full window screenshot**. Include a configured `desktopFallback` provider only if independently authorized. Omit providers for deterministic only. Inspect `status` and `trace`; a stop or error is not completion. Never replay a partial sequence.
+  - Supply `goal` and explicitly authorized `providers` for `allow` and `region` steps, including authorization for **the full window screenshot** for pixels. `modelRoles.desktop` is primary. Include a configured `desktopFallback` provider only if independently authorized. Omit providers for deterministic plans. A terminal stop in `computer.run` is local. Inspect `status` and `trace`; a stop or error is not completion. Never replay a partial sequence.
 - `await computer.features()` reports observation-bound native features; availability is not permission.
   - Drawing from scratch: use `const {basisId:id,width,height} = await win.canvasBasis()` on an exact window. Dimensions are window-local units; no screenshot or capture approval is involved. The ID is for canvas methods only. A retitle or a repeated lookup of unchanged geometry keeps the basis; if the window moves or resizes, get a new basis and rebuild the scene for its dimensions.
   - When pixels are needed, `captureScoped({purpose})` asks locally for one exact window or named display and returns an `observationId`. Never invent an ID, widen to the whole screen, or retry a refusal.
@@ -152,7 +153,7 @@ Control the host desktop from JavaScript or Python Eval with the global `compute
   - Plain data, functions, and `RegExp` values are supported in `args`.
   - Group predictable actions and their verification in one run; stop and inspect when the outcome is uncertain.
 - Python helpers use the same names with keyword arguments becoming the trailing options object (`await win.click(10, 20, button="right")`);
-  `win.raise_()` replaces the keyword `raise`. Python `computer.run(code, read_only=…, timeout=…)` accepts a JavaScript code string only.
+  `win.raise_()` replaces the keyword `raise`. Python `computer.run(code, read_only=…, timeout=…)` uses JavaScript strings for scripted runs.
 - Approval:
   - Inspection helpers (`windows`, `screenshot`, `ax`, `find`, `value`, `bounds`, `clipboard.read`, …) need read approval.
   - Input and mutation helpers need exec approval.
@@ -198,7 +199,7 @@ await win.click(120, 48, button="right")
 - Choose the route by the surface:
   - Use AX for exposed semantic controls (`win.ax()` → `el.press()`/`el.setValue()`). Element actions need no screenshot.
 {% if act %}
-  - Several known AX steps in a row: `win.act(intent)` in a loop, with no `ax()` read between them.
+  - For known Windows state transitions use a `computer.run` step list. Use `win.act(intent)` when the exact transition isn't known, verifying each result.
 {% endif %}
   - Use window screenshots/pixels for canvases, mirrored devices, and custom-drawn controls.
   - If the relevant controls are absent from AX, switch to pixels rather than repeatedly inspecting the same tree.
