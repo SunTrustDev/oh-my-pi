@@ -36,6 +36,30 @@ export function parseDesktopDecision(text: string): DesktopDecision {
 	return step;
 }
 
+export function desktopModel(
+	session: ToolSession,
+	providers: readonly string[],
+	role: "desktop" | "desktopFallback",
+	pixels: boolean,
+) {
+	const { settings, modelRegistry: registry } = session;
+	if (!registry || !providers.length)
+		throw new ToolError("Desktop decisions require an explicitly authorized provider");
+	const selected = resolveRoleSelection([role], settings, registry.getAvailable());
+	if (!selected) {
+		if (role === "desktop") throw new ToolError("Configure modelRoles.desktop for guided steps");
+		return;
+	}
+	const { model } = selected;
+	const scoped = cfgOffline.get(settings) || cfgNoJudge.get(settings);
+	if (!providers.includes(model.provider) || (scoped && model.provider !== session.getActiveModel?.()?.provider))
+		throw new ToolError(`Desktop provider not authorized: ${model.provider}`);
+	if (pixels && !model.input.includes("image")) throw new ToolError("Desktop model does not accept images");
+	if (model.api !== "anthropic-messages" && model.api !== "openai-codex-responses" && model.api !== "openai-responses")
+		throw new ToolError("Desktop model needs native structured outputs");
+	return { ...selected, registry };
+}
+
 export async function desktopDecision(
 	session: ToolSession,
 	providers: readonly string[],
@@ -43,25 +67,13 @@ export async function desktopDecision(
 	image: ImageContent | undefined,
 	signal: AbortSignal,
 ) {
-	const { settings, modelRegistry: registry } = session;
-	if (!registry || !providers.length)
-		throw new ToolError("Desktop decisions require an explicitly authorized provider");
-	const scoped = cfgOffline.get(settings) || cfgNoJudge.get(settings);
 	const sessionId = session.getSessionId?.() ?? undefined;
-	for (const role of ["desktop", "desktopFallback"]) {
-		const selected = resolveRoleSelection([role], settings, registry.getAvailable());
-		if (!selected) {
-			if (role === "desktop") throw new ToolError("Configure modelRoles.desktop for guided steps");
-			break;
-		}
-		const { model, thinkingLevel } = selected;
+	for (const role of ["desktop", "desktopFallback"] as const) {
+		const selected = desktopModel(session, providers, role, !!image);
+		if (!selected) break;
+		const { model, thinkingLevel, registry } = selected;
 		const level = thinkingLevel === "auto" ? undefined : thinkingLevel;
-		if (!providers.includes(model.provider) || (scoped && model.provider !== session.getActiveModel?.()?.provider))
-			throw new ToolError(`Desktop provider not authorized: ${model.provider}`);
-		if (image && !model.input.includes("image")) throw new ToolError("Desktop model does not accept images");
 		const anthropic = model.api === "anthropic-messages";
-		if (!anthropic && model.api !== "openai-codex-responses" && model.api !== "openai-responses")
-			throw new ToolError("Desktop model needs native structured outputs");
 		const refusal = session.costGate?.check();
 		if (refusal) throw new ToolError(refusal.message);
 		throwIfAborted(signal);
