@@ -388,6 +388,13 @@ def _make_computer():
             """Live accessibility element by its `[ref=eN]` tag: await it, or call element methods on it."""
             return _ElementRef(ref)
 
+        async def fast_lane(self, goal, steps, *, providers=None, timeout=None):
+            details = await _invoke("fastLane", {
+                "window": self.id, "app": self.app, "pid": self.pid, "title": self.title,
+                "goal": goal, "steps": steps, "providers": providers, "timeout": timeout,
+            })
+            return details.get("value")
+
         async def act(self, intent, *, type=None, setValue=None, threshold=None, dryRun=None):
             """Pick the element `intent` describes with the judge, then press it, type into it or set its value."""
             if not isinstance(intent, str) or not intent.strip():

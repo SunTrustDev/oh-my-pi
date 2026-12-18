@@ -28,6 +28,7 @@ mod system_audio;
 mod text_range;
 mod types;
 mod viewer;
+mod watch;
 #[cfg(any(target_os = "windows", test))]
 mod win32;
 
@@ -862,13 +863,14 @@ struct AppWatch {
 
 #[derive(Clone)]
 struct ParsedPointerOptions {
-	button:      MouseButton,
-	count:       u32,
-	modifiers:   backend::Modifiers,
-	keys:        Vec<keys::KeyName>,
-	takeover:    Takeover,
-	menu:        Option<Vec<String>>,
-	refuse_menu: bool,
+	button:           MouseButton,
+	count:            u32,
+	modifiers:        backend::Modifiers,
+	keys:             Vec<keys::KeyName>,
+	takeover:         Takeover,
+	menu:             Option<Vec<String>>,
+	refuse_menu:      bool,
+	fast_lane_cursor: Option<bool>,
 }
 impl ParsedPointerOptions {
 	fn parse(options: Option<PointerOptions>) -> CoreResult<Self> {
@@ -877,13 +879,14 @@ impl ParsedPointerOptions {
 			menus::validate_path(menu, false)?;
 		}
 		Ok(Self {
-			button:      MouseButton::parse(options.button.as_deref())?,
-			count:       options.count.unwrap_or(1).max(1),
-			modifiers:   parse_modifiers(options.modifiers.as_deref().unwrap_or_default())?,
-			keys:        parse_keys(options.keys.as_deref().unwrap_or_default())?,
-			takeover:    Takeover::new(options.takeover, options.return_focus),
-			menu:        options.menu,
-			refuse_menu: options.refuse_menu == Some(true),
+			button:           MouseButton::parse(options.button.as_deref())?,
+			count:            options.count.unwrap_or(1).max(1),
+			modifiers:        parse_modifiers(options.modifiers.as_deref().unwrap_or_default())?,
+			keys:             parse_keys(options.keys.as_deref().unwrap_or_default())?,
+			takeover:         Takeover::new(options.takeover, options.return_focus),
+			menu:             options.menu,
+			refuse_menu:      options.refuse_menu == Some(true),
+			fast_lane_cursor: options.fast_lane_cursor,
 		})
 	}
 
@@ -2389,8 +2392,18 @@ impl Worker {
 					self.validate_keyboard_target(target)?;
 				}
 				let (x, y, frame) = self.map_point(target, *x, *y)?;
-				self.cursor.lead((x, y), token);
-				self.cursor.click(options.count);
+				if options.fast_lane_cursor != Some(false) {
+					self.cursor.lead((x, y), token);
+				}
+				#[cfg(windows)]
+				if options.fast_lane_cursor.is_some() && !watch::owns_point(target.key(), x, y) {
+					return Err(DesktopError::input_failed(
+						"Desktop click point covered by another window; no input sent",
+					));
+				}
+				if options.fast_lane_cursor != Some(false) {
+					self.cursor.click(options.count);
+				}
 				self.sending = true;
 				options.click(
 					self.backend()?.as_mut(),

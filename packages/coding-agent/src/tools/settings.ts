@@ -1075,6 +1075,19 @@ export const cfgComputerAgentCursor = register({
 	},
 });
 
+export const cfgComputerFastLaneCursor = register({
+	id: "computer.fastLaneCursor",
+	type: "boolean",
+	default: false,
+	ui: {
+		tab: "tools",
+		group: "Computer",
+		label: "Fast Lane Cursor",
+		description:
+			"Animate Windows fast-lane pixel clicks. Requires Computer Agent Cursor. Off skips the animation, not click verification.",
+	},
+});
+
 export const cfgComputerTakeover = register({
 	id: "computer.takeover",
 	type: "enum",

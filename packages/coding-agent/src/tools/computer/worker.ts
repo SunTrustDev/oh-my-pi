@@ -2000,7 +2000,9 @@ class Win extends WindowAccess {
 	async click(x: number, y: number, options?: ClickOptions): Promise<void> {
 		strictOptions(options, clickKeys, "click");
 		const context = this.#guardInput("click");
-		await this.#press(context, "click", pointerOptions(options), opts => this.#session.click(this.id, x, y, opts));
+		const native = pointerOptions(options);
+		if (context.snapshot.fastLaneCursor !== undefined) native.fastLaneCursor = context.snapshot.fastLaneCursor;
+		await this.#press(context, "click", native, opts => this.#session.click(this.id, x, y, opts));
 	}
 
 	async doubleClick(x: number, y: number, options?: Omit<ClickOptions, "count">): Promise<void> {

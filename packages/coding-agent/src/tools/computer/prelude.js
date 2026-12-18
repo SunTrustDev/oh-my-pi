@@ -215,6 +215,11 @@
 		);
 		defineObserve(win, via);
 		defineMethod(win, "ref", makeRef);
+		defineMethod(win, "fastLane", async options => {
+			const { id: window, app, pid, title } = snapshot;
+			const details = await invoke("fastLane", { ...validateOptions("win.fastLane", options), window, app, pid, title });
+			return details.value;
+		});
 		defineMethod(win, "act", (intent, options) => intentCall("act", snapshot.id, "intent", intent, options));
 		defineMethod(win, "expect", (condition, options) =>
 			intentCall("expect", snapshot.id, "condition", condition, options),

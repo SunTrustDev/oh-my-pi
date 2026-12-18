@@ -288,6 +288,12 @@ export declare class DesktopSession {
   close(): Promise<undefined>
 }
 
+export declare class DesktopWindowWatch {
+  constructor(pid: number)
+  get generation(): number
+  close(): void
+}
+
 /**
  * Incrementally ingests old/new text and computes an exact line diff on a
  * worker thread once both sides finish.
@@ -4708,6 +4714,8 @@ export interface PointerOptions {
    * keyboard.
    */
   refuseMenu?: boolean
+  /** Present only on guarded fast-lane clicks. False skips the cursor cue. */
+  fastLaneCursor?: boolean
 }
 
 /**
