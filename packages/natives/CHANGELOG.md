@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- On Windows, `ax()` and `find()` batch accessibility reads and skip values of password fields.
+
 ## [19.6.0] - 2026-12-12
 
 ### Changed
