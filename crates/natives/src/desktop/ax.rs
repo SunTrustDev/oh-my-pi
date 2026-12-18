@@ -2715,7 +2715,7 @@ mod tests {
 				max_nodes: Option<u32>,
 				delivered: bool,
 			) -> CoreResult<AxDelta> {
-				let options = AxSnapshotOptions { all: Some(true), max_nodes, max_depth: None };
+				let options = AxSnapshotOptions { all: Some(true), max_nodes, ..Default::default() };
 				let target = DesktopWindow { id: id.to_string(), pid: Some(pid), ..window() };
 				let root = WindowRoot::listed(&mut self.app, target)?;
 				let mut staged = self.registry.stage_window(id, true);

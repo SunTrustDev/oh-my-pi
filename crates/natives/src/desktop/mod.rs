@@ -1834,6 +1834,18 @@ impl Worker {
 		let Some(settle) = self.sent.take_for(window.as_deref(), app) else {
 			return;
 		};
+		// Only the Windows lane's post-input poll checks an explicit transition
+		// under a window watch. Keep the quiet interval; it doesn't need two
+		// extra desktop-wide fingerprints before checking the actual result.
+		#[cfg(target_os = "windows")]
+		if let Request::AxSnapshot { options, .. } | Request::Observe { options, .. } = request
+			&& options.verify_transition == Some(true)
+			&& window.is_some()
+			&& settle.window == window
+		{
+			let _ = token.wait(input_settle::POLL);
+			return;
+		}
 		if let Ok(backend) = self.backend.as_mut() {
 			backend.settle_input(&settle, token);
 		}
@@ -7899,6 +7911,38 @@ mod capture_tests {
 			options: AxSnapshotOptions::default(),
 			reply: flume::unbounded().0,
 		}
+	}
+
+	#[cfg(target_os = "windows")]
+	#[test]
+	fn only_the_watched_transition_poll_replaces_fingerprint_settling() {
+		let backend = FakeWaylandBackend::new();
+		let settles = Arc::clone(&backend.settles);
+		let mut worker = worker_with(backend);
+		let token = CancellationSource::default().token();
+		let target = Target::Window(WAYLAND_ID.to_string());
+		let options = AxSnapshotOptions { verify_transition: Some(true), ..Default::default() };
+		for poll in [
+			Request::AxSnapshot {
+				target:  target.clone(),
+				options: options.clone(),
+				reply:   flume::unbounded().0,
+			},
+			Request::Observe {
+				target: target.clone(),
+				caps: CaptureCaps::default(),
+				options,
+				reply: flume::unbounded().0,
+			},
+		] {
+			worker.note_sent(&click_at(target.clone()));
+			worker.settle_before_read(&poll, &token);
+			assert!(worker.sent.is_empty());
+			assert!(settles.lock().is_empty());
+		}
+		worker.note_sent(&click_at(target.clone()));
+		worker.settle_before_read(&snapshot_of(target), &token);
+		assert_eq!(settles.lock().len(), 1);
 	}
 
 	#[test]
