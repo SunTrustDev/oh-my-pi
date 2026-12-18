@@ -1291,18 +1291,23 @@ function dropUnofferedServiceTier(
 	if (serviceTierOffersByAccount(model, body.service_tier)?.[accountId] === false) delete body.service_tier;
 }
 
-function resetOutputState(output: AssistantMessage): void {
-	output.content.length = 0;
-	output.usage = {
-		input: 0,
-		output: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 0,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+// Queued events still refer to the failed attempt's partial, including the
+// balancing *_end events consumed asynchronously by output redaction.
+function replayOutput(previous: AssistantMessage): AssistantMessage {
+	return {
+		...previous,
+		content: [],
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		stopDetails: undefined,
 	};
-	output.stopReason = "stop";
-	output.stopDetails = undefined;
 }
 
 function createRequestSetup(options: OpenAICodexResponsesOptions | undefined): CodexRequestSetup {
@@ -2315,8 +2320,8 @@ class CodexStreamProcessor {
 	}
 
 	async process(): Promise<CodexStreamCompletion> {
-		const { output, stream } = this;
-		stream.push({ type: "start", partial: output });
+		const { stream } = this;
+		stream.push({ type: "start", partial: this.output });
 
 		while (true) {
 			try {
@@ -2348,7 +2353,7 @@ class CodexStreamProcessor {
 					await this.#settleSteering(false);
 					throw error;
 				}
-				stream.push({ type: "start", partial: output });
+				stream.push({ type: "start", partial: this.output });
 			}
 		}
 	}
@@ -3022,7 +3027,7 @@ class CodexStreamProcessor {
 		this.runtime.resetAccumulators();
 		this.runtime.sawTerminalEvent = false;
 		this.runtime.toolInputGuard = undefined;
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 		await scheduler.wait(CODEX_DEGENERATE_TOOL_CALL_RETRY_DELAY_MS * this.runtime.degenerateToolCallRetries, {
 			signal: this.requestSetup.requestSignal,
@@ -3089,7 +3094,7 @@ class CodexStreamProcessor {
 			// Content already emitted to the caller — cannot safely continue on a new WS.
 			// Reset and replay the full request over SSE.
 			this.runtime.resetAccumulators();
-			resetOutputState(this.output);
+			this.output = replayOutput(this.output);
 			this.firstTokenTime = undefined;
 			recordCodexWebSocketFailure(websocketState, true);
 			await this.#reopenSseStream(websocketState);
@@ -3145,7 +3150,7 @@ class CodexStreamProcessor {
 		if (websocketState) resetCodexWebSocketAppendState(websocketState);
 		this.runtime.resetAccumulators();
 		this.runtime.sawTerminalEvent = false;
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 		if (this.runtime.transport === "websocket" && websocketState) {
 			await this.#reopenWebSocketStream(websocketState);
@@ -3182,7 +3187,7 @@ class CodexStreamProcessor {
 		this.requestContext.turnState.value = undefined;
 		this.runtime.resetAccumulators();
 		this.runtime.sawTerminalEvent = false;
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 
 		CODEX_DEBUG &&
@@ -3213,7 +3218,7 @@ class CodexStreamProcessor {
 		websocketState.modelsEtag = undefined;
 		this.runtime.resetAccumulators();
 		this.runtime.sawTerminalEvent = false;
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 
 		CODEX_DEBUG &&
@@ -3241,7 +3246,7 @@ class CodexStreamProcessor {
 			// belongs to that request: send this one over SSE without closing it or
 			// disabling websockets for the session.
 			this.runtime.resetAccumulators();
-			resetOutputState(this.output);
+			this.output = replayOutput(this.output);
 			this.firstTokenTime = undefined;
 			await this.#reopenSseStream(state);
 			return true;
@@ -3282,7 +3287,7 @@ class CodexStreamProcessor {
 		}
 
 		this.runtime.resetAccumulators();
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 
 		await this.#reopenSseStream(state);
@@ -3365,7 +3370,7 @@ class CodexStreamProcessor {
 
 		this.runtime.resetAccumulators();
 		this.runtime.sawTerminalEvent = false;
-		resetOutputState(this.output);
+		this.output = replayOutput(this.output);
 		this.firstTokenTime = undefined;
 		if (this.requestSetup.requestAbortController.signal.aborted) {
 			this.requestSetup = createRequestSetup(this.options);
@@ -3540,9 +3545,10 @@ export const streamOpenAICodexResponses: StreamFunction<"openai-codex-responses"
 				logger.error("Codex stream failure handler threw", {
 					error: failureError instanceof Error ? failureError.message : String(failureError),
 				});
-				output.stopReason = "error";
-				output.errorMessage ??= error instanceof Error ? error.message : String(error);
-				stream.push({ type: "error", reason: "error", error: output });
+				const failed = processingContext?.output ?? output;
+				failed.stopReason = "error";
+				failed.errorMessage ??= error instanceof Error ? error.message : String(error);
+				stream.push({ type: "error", reason: "error", error: failed });
 			}
 			stream.end();
 		} finally {
