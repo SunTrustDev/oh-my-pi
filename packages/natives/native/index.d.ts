@@ -2121,6 +2121,11 @@ export interface AxSnapshotOptions {
   maxDepth?: number
   maxNodes?: number
   all?: boolean
+  /**
+   * Internal: the Windows lane verifies the transition against a fresh
+   * snapshot and an unchanged event generation, not a window fingerprint.
+   */
+  verifyTransition?: boolean
 }
 
 /** The selection read back after `axSelectText`, in UTF-16 code units. */

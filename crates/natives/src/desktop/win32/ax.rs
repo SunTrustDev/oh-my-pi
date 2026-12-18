@@ -14,7 +14,9 @@ use uiautomation::{
 	types::{ControlType, ExpandCollapseState, Handle, Point, ScrollAmount, TreeScope, UIProperty},
 	variants::{Value, Variant},
 };
-use windows::Win32::UI::Accessibility::{UIA_E_ELEMENTNOTAVAILABLE, UIA_E_TIMEOUT};
+use windows::Win32::UI::Accessibility::{
+	IUIAutomationElementArray, UIA_E_ELEMENTNOTAVAILABLE, UIA_E_TIMEOUT,
+};
 use windows_sys::Win32::{
 	Foundation::{HWND, POINT},
 	UI::WindowsAndMessaging::{
@@ -1451,6 +1453,48 @@ fn walk_failure(error: &uiautomation::Error) -> Option<DesktopError> {
 	}
 }
 
+/// Fetch one raw sibling list in a single provider call. Keep the array in
+/// UIA so a child count or a depth-limited walk need not materialize every
+/// handle. No descendants, values or patterns are prefetched.
+fn raw_children(
+	automation: &UIAutomation,
+	element: &UIElement,
+) -> uiautomation::Result<(IUIAutomationElementArray, u32)> {
+	let request = automation.create_cache_request()?;
+	request.set_tree_scope(TreeScope::Children)?;
+	request.set_tree_filter(automation.create_true_condition()?)?;
+	request.add_property(UIProperty::RuntimeId)?;
+	let cached = element.build_updated_cache(&request)?;
+	// SAFETY: the live cache owns this child array and COM validates the
+	// interface.
+	let children = unsafe { cached.as_ref().GetCachedChildren()? };
+	// SAFETY: the returned array is held for the duration of the read.
+	let count = u32::try_from(unsafe { children.Length()? })
+		.map_err(|_| uiautomation::Error::from("invalid UIA child count"))?;
+	Ok((children, count))
+}
+
+fn cached_child(children: &IUIAutomationElementArray, index: u32) -> CoreResult<AxHandle> {
+	control::check()?;
+	// SAFETY: index is bounded by the array's signed Length, and GetElement
+	// reports a failure if the provider cannot supply the element.
+	let child = unsafe { children.GetElement(index as i32) }
+		.map(UIElement::from)
+		.map_err(|error| {
+			let error = uiautomation::Error::from(error);
+			walk_failure(&error).unwrap_or_else(|| ax_error(error))
+		})?;
+	match child
+		.get_cached_property_value(UIProperty::RuntimeId)
+		.and_then(|v| v.get_value())
+	{
+		Ok(Value::ArrayI4(id)) if !id.is_empty() => {
+			Ok(AxHandle::Uia(child, Some(id.into_boxed_slice())))
+		},
+		_ => Ok(uia_handle(child)),
+	}
+}
+
 /// Fetch metadata only for the node the bounded walk reached. A subtree request
 /// would run past maxDepth, the node budget and cancellation inside UIA.
 fn cache_node(
@@ -1687,10 +1731,19 @@ impl AxBackend for Win32Ax {
 	fn props(&mut self, handle: &AxHandle) -> CoreResult<AxProps> {
 		let element = Self::element(handle)?;
 		let mut props = NodeRead::Live(element).props(WalkBounds::Read)?;
-		props.child_count = self
-			.walker()?
-			.get_children(element)
-			.map_or(0, |children| children.len().min(u32::MAX as usize) as u32);
+		let automation = self.automation()?;
+		props.child_count = match raw_children(&automation, element) {
+			Ok((_, count)) => count,
+			Err(error) => {
+				if let Some(failure) = walk_failure(&error) {
+					return Err(failure);
+				}
+				self
+					.walker()?
+					.get_children(element)
+					.map_or(0, |children| children.len().min(u32::MAX as usize) as u32)
+			},
+		};
 		Ok(props)
 	}
 
@@ -1712,6 +1765,22 @@ impl AxBackend for Win32Ax {
 				NodeRead::Live(element).props(bounds)
 			},
 		}?;
+		match raw_children(&automation, element) {
+			Ok((children, count)) => {
+				props.child_count = count;
+				props.unread_children = count.saturating_sub(max_children);
+				let handles = (0..count.min(max_children))
+					.map(|index| cached_child(&children, index))
+					.collect::<CoreResult<Vec<_>>>()?;
+				return Ok((props, handles));
+			},
+			Err(error) => {
+				if let Some(failure) = walk_failure(&error) {
+					return Err(failure);
+				}
+				// Providers without a child cache still support raw navigation.
+			},
+		}
 		// get_children conflates failed reads with an empty list. A null
 		// interface with S_OK is the only normal end of a raw sibling walk.
 		let walker = automation.get_raw_view_walker().map_err(ax_error)?;
@@ -2060,6 +2129,58 @@ mod tests {
 	// Parallel ElementFromHandle calls against our own fixtures race during
 	// UIA provider startup (E_FAIL). Only serialize these in-process tests.
 	static UIA_FIXTURE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+	#[test]
+	fn raw_child_batch_preserves_order_identity_and_walk_budget() {
+		let _guard = UIA_FIXTURE.lock().unwrap();
+		let fixture = ButtonThread::new();
+		let parent = fixture.run(|| {
+			let parent = button_parent();
+			use windows_sys::Win32::UI::WindowsAndMessaging::{
+				SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetWindowPos, WS_VISIBLE,
+			};
+			button(parent, "BUTTON", BS_PUSHBUTTON as u32 | WS_VISIBLE);
+			button(parent, "BUTTON", BS_PUSHBUTTON as u32 | WS_VISIBLE);
+			// UIA omits hidden controls. Show the fixture off-screen without
+			// changing focus or z-order.
+			// SAFETY: this fixture thread owns the parent window.
+			unsafe {
+				SetWindowPos(
+					parent,
+					std::ptr::null_mut(),
+					-32000,
+					-32000,
+					0,
+					0,
+					SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE,
+				);
+			}
+			parent as usize
+		});
+		let mut ax = Win32Ax::new();
+		let automation = ax.automation().unwrap();
+		let root = automation
+			.element_from_handle(Handle::from(parent as isize))
+			.unwrap();
+		let live = ax.walker().unwrap().get_children(&root).unwrap();
+		let (children, count) = raw_children(&automation, &root).unwrap();
+		assert_eq!(count as usize, live.len());
+		assert!(count >= 2);
+		for (index, child) in live.into_iter().enumerate() {
+			let cached = cached_child(&children, index as u32).unwrap();
+			assert!(matches!(cached, AxHandle::Uia(_, Some(_))));
+			assert!(cached == uia_handle(child));
+		}
+		let root = uia_handle(root);
+		for limit in [0, 1, count] {
+			let (props, handles) = ax.walk_node(&root, WalkBounds::Skip, limit).unwrap();
+			assert_eq!(handles.len(), limit as usize);
+			assert_eq!(props.child_count, count);
+			assert_eq!(props.unread_children, count - limit);
+		}
+		// SAFETY: the fixture thread owns this parent and its children.
+		fixture.run(move || unsafe { DestroyWindow(parent as HWND) });
+	}
 
 	#[test]
 	fn walk_reads_fresh_button_state_and_keeps_actions_live() {

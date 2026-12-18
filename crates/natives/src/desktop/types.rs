@@ -388,9 +388,12 @@ pub struct AxSnapshot {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct AxSnapshotOptions {
-	pub max_depth: Option<u32>,
-	pub max_nodes: Option<u32>,
-	pub all:       Option<bool>,
+	pub max_depth:         Option<u32>,
+	pub max_nodes:         Option<u32>,
+	pub all:               Option<bool>,
+	/// Internal: the Windows lane verifies the transition against a fresh
+	/// snapshot and an unchanged event generation, not a window fingerprint.
+	pub verify_transition: Option<bool>,
 }
 
 #[napi(object)]
