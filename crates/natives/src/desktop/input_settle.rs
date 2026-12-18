@@ -47,7 +47,7 @@ const SLICE: Duration = Duration::from_millis(25);
 /// How long after input a polled wait ([`until_stable`]) may last.
 pub(crate) const POLLED_CAP: Duration = Duration::from_millis(600);
 /// The gap between a polled wait's reads.
-const POLL: Duration = Duration::from_millis(50);
+pub(super) const POLL: Duration = Duration::from_millis(50);
 /// Input this old has settled by any wait's measure, so its note is dropped.
 const FORGET_AFTER: Duration = Duration::from_secs(5);
 

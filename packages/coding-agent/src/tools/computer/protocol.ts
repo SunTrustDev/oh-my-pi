@@ -29,6 +29,8 @@ export interface ComputerSessionSnapshot {
 	cursorAppearance?: CursorAppearance;
 	/** Only fast-lane runs set this; ordinary clicks retain the session cursor. */
 	fastLaneCursor?: boolean;
+	/** Host-only: re-read until a stable, explicit postcondition holds. */
+	verifyTransition?: boolean;
 	readOnly: boolean;
 	/** `computer.takeover`: when window input takes over rather than running in the background. */
 	takeover: ComputerTakeoverMode;

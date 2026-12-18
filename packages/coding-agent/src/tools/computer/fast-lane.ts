@@ -112,14 +112,14 @@ export async function runFastLane(
 	const deadlineSignal = AbortSignal.timeout(timeoutMs);
 	const signal = context.signal ? AbortSignal.any([context.signal, deadlineSignal]) : deadlineSignal;
 	const start = performance.now();
-	const run = async (op: object, readOnly: boolean) => {
+	const run = async (op: object, readOnly: boolean, verifyTransition = false) => {
 		throwIfAborted(signal);
 		const remaining = Math.ceil(timeoutMs - (performance.now() - start));
 		if (remaining <= 0) throw new ToolError("Desktop lane timed out");
 		const result = await controller.run(
 			renderFunctionRun(operation, ["desktop"], [owner, op]),
 			remaining,
-			{ ...snapshot, takeover: "refuse", readOnly },
+			{ ...snapshot, takeover: "refuse", readOnly, verifyTransition },
 			signal,
 			context.context,
 		);
@@ -132,9 +132,9 @@ export async function runFastLane(
 	const watch = new DesktopWindowWatch(pid);
 	const trace = [];
 	let cached: { view: View; items: Nodes; epoch: number } | undefined;
-	const read = async (pixels = false) => {
+	const read = async (pixels = false, verifyTransition = false) => {
 		const epoch = watch.generation;
-		const view = await run({ pixels }, true);
+		const view = await run({ pixels }, true, verifyTransition);
 		const items = nodes(view.tree);
 		return { view, items, epoch };
 	};
@@ -211,8 +211,9 @@ export async function runFastLane(
 			const nextStep = steps[index + 1];
 			const needFrame = !!nextStep && "region" in nextStep;
 			for (;;) {
-				const next = await read(needFrame);
-				if (shows(next.items, s.expect) && !shows(next.items, s.from)) {
+				const next = await read(needFrame, true);
+				// Don't accept a tree or frame assembled across a UI change.
+				if (next.epoch === watch.generation && shows(next.items, s.expect) && !shows(next.items, s.from)) {
 					cached = next;
 					break;
 				}

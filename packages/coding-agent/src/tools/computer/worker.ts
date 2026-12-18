@@ -135,7 +135,7 @@ export interface NativeDesktopSession
 	observe(
 		target: string,
 		caps?: { maxWidth?: number; maxHeight?: number },
-		options?: AxOptions,
+		options?: AxSnapshotOptions,
 	): Promise<NativeObservation>;
 	holdKeys(target: string, keys: string[], options: NativeHoldOptions): InputCall;
 	holdMouse(target: string, x: number, y: number, options: NativeHoldOptions): InputCall;
@@ -1420,7 +1420,12 @@ class WindowAccess {
 
 	async ax(options?: AxOptions): Promise<string> {
 		strictOptions(options, axKeys, "ax");
-		return treeText(await nativeRead(this.#getContext, () => this.#session.axSnapshot(this.id, options)));
+		const { verifyTransition } = this.#getContext().snapshot;
+		return treeText(
+			await nativeRead(this.#getContext, () =>
+				this.#session.axSnapshot(this.id, { all: options?.all, maxDepth: options?.maxDepth, verifyTransition }),
+			),
+		);
 	}
 
 	async find(query: AxQuery): Promise<El[]> {
@@ -2116,12 +2121,12 @@ class Win extends WindowAccess {
 	async observe(options?: ScreenshotOptions & AxOptions): Promise<ObservationResult> {
 		strictOptions(options, observeKeys, "observe");
 		const context = this.#getContext();
-		const { captureMaxWidth: maxWidth, captureMaxHeight: maxHeight } = context.snapshot;
+		const { captureMaxWidth: maxWidth, captureMaxHeight: maxHeight, verifyTransition } = context.snapshot;
 		const result = await nativeCall(context.signal, () =>
 			this.#session.observe(
 				this.id,
 				{ maxWidth, maxHeight },
-				options && { all: options.all, maxDepth: options.maxDepth },
+				{ all: options?.all, maxDepth: options?.maxDepth, verifyTransition },
 			),
 		);
 		const screenshot = await emitScreenshot(context, result.capture, options);
