@@ -215,28 +215,30 @@ pub struct CaptureRegion {
 #[napi(object)]
 #[derive(Debug, Clone, Default)]
 pub struct PointerOptions {
-	pub button:       Option<String>,
-	pub count:        Option<u32>,
-	pub modifiers:    Option<Vec<String>>,
+	pub button:           Option<String>,
+	pub count:            Option<u32>,
+	pub modifiers:        Option<Vec<String>>,
 	/// Arbitrary keys held for the duration of a drag.
-	pub keys:         Option<Vec<String>>,
+	pub keys:             Option<Vec<String>>,
 	/// Briefly activate the target window and post real input instead of the
 	/// default background delivery.
-	pub takeover:     Option<bool>,
+	pub takeover:         Option<bool>,
 	/// With `takeover`, hand focus back to the user's app even if they typed
 	/// or clicked during the action; only a third app they switched to keeps
 	/// it. The host sets this when it reruns a refused background action.
-	pub return_focus: Option<bool>,
+	pub return_focus:     Option<bool>,
 	/// Item path to choose in the menu a click opens, matched like a menu-bar
 	/// path, e.g. a context menu's `["Add to", "Fonts"]`; the call opens the
 	/// menu, presses the item and returns with the menu closed.
-	pub menu:         Option<Vec<String>>,
+	pub menu:             Option<Vec<String>>,
 	/// Refuse a background left click that lands on a control that opens a
 	/// menu (on macOS a menu button or popup button), or a drag that starts on
 	/// one, with `BackgroundUnavailable` before anything is sent. The host sets
 	/// this when the user refuses foreground takeover: an open menu takes their
 	/// keyboard.
-	pub refuse_menu:  Option<bool>,
+	pub refuse_menu:      Option<bool>,
+	/// Present only on guarded fast-lane clicks. False skips the cursor cue.
+	pub fast_lane_cursor: Option<bool>,
 }
 
 #[napi(object)]
