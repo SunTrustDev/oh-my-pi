@@ -442,6 +442,12 @@ export const cfgToolsApproval = register({
 	},
 });
 
+export const cfgOrcaBotShell = register({
+	id: "tools.orcaBotShell",
+	type: "boolean",
+	default: false,
+});
+
 // Default tool approval mode (interaction tab, but governs the tool wrapper).
 //   "always-ask"        — auto-approves read-tier tools only; prompts for write/exec.
 //   "always-ask-cached" — like always-ask, but file reads and writes can be approved

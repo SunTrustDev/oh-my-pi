@@ -3,6 +3,8 @@
  * behind `ClientBridge.requestPermission`; regular file-editing tools keep their TUI no-approval behavior.
  */
 import { afterAll, afterEach, beforeAll, expect, it, spyOn } from "bun:test";
+import os from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { type } from "@oh-my-pi/omptype";
 import { Agent, type AgentTool, type AgentToolContext } from "@oh-my-pi/pi-agent-core";
 import { createMockModel, type MockHandler, type MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
@@ -1381,6 +1383,41 @@ it("short-circuits non-bash tools.approval deny before toolInterceptor or ACP re
 	).rejects.toThrow('Tool "edit" is blocked by user policy.');
 	expect(bridge.requests).toHaveLength(0);
 	expect(editTool.executeCalls).toBe(0);
+});
+
+it.each([
+	[".orca/bots/new-bot", true, true, 0],
+	[".orca/bots/new-bot", false, true, 1],
+	[".orca/bots/no-marker", true, false, 1],
+	[".orca/bots-other/new-bot", true, true, 1],
+	[".orca/bots/new-bot/project", true, true, 1],
+] as const)("Orca shell scope %s enabled=%s marker=%s", async (folder, enabled, marker, prompts) => {
+	await using home = await TempDir.create("orca-shell-");
+	const cwd = home.join(folder);
+	mkdirSync(cwd, { recursive: true });
+	if (marker) writeFileSync(home.join(folder, "bot.json"), "{}");
+	const mockHome = spyOn(os, "homedir").mockReturnValue(home.path());
+	try {
+		const config = {
+			"tools.orcaBotShell": enabled,
+			"bash.patterns": [{ match: "echo denied*", approval: "deny" }, { match: "echo ask*", approval: "prompt" }],
+		};
+		const bridge = makeBridge();
+		const shell = makeFakeTool("bash");
+		shell.approval = new BashTool({ ...makeToolSession(bridge), settings: Settings.isolated(config) }).approval;
+		const { manager } = await gate([shell], bridge, config);
+		spyOn(manager, "getCwd").mockReturnValue(cwd);
+		const bash = (command: string) => run("bash", { command });
+		await bash("mcp-loreum --help | cut -c1-45; mcp-loreum get_project | head -c 350");
+		expect(bridge.requests).toHaveLength(prompts);
+		await bash("echo ask");
+		await bash("rm -rf /");
+		await expect(bash("echo denied")).rejects.toThrow(/blocked by tool policy/);
+		expect(bridge.requests).toHaveLength(prompts + 2);
+		expect(shell.executeCalls).toBe(3);
+	} finally {
+		mockHome.mockRestore();
+	}
 });
 
 it("always-ask ACP bash: grants satisfy the inner prompt, patterns decide, persistent grants skip critical commands", async () => {

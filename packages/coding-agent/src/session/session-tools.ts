@@ -1,4 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { lstatSync } from "node:fs";
+import os from "node:os";
+import { dirname, join, relative, resolve } from "node:path";
 import {
 	type Agent,
 	type AgentMessage,
@@ -123,6 +126,7 @@ import { matchModelPattern } from "../utils/model-patterns";
 import { resolveDelegationBias } from "@oh-my-pi/pi-catalog/compat/delegation";
 import { cfgStartupQuiet } from "../modes/settings";
 import {
+	cfgOrcaBotShell,
 	cfgSecurityEnabled,
 	cfgToolInterceptorEnabled,
 	cfgToolInterceptorRules,
@@ -134,6 +138,17 @@ import {
 } from "../tools/settings";
 import type { LocalProtocolOptions } from "../internal-urls";
 import { SPECIAL_TOOL_NAMES, specialToolApplies } from "../tools/special-tools";
+
+function isOrcaBotWorkspace(cwd: string): boolean {
+	const root = join(os.homedir(), ".orca", "bots");
+	const folder = resolve(cwd);
+	if (relative(root, dirname(folder)) !== "") return false;
+	try {
+		return lstatSync(folder).isDirectory() && lstatSync(join(folder, "bot.json")).isFile();
+	} catch {
+		return false;
+	}
+}
 
 /**
  * Registered tools a mode may activate mid-session that `active` leaves out, for {@link Agent.setStandbyTools}:
@@ -1670,7 +1685,16 @@ export class SessionTools {
 							);
 						}
 					}
-					if (persisted === "allow_always") {
+					// Only replace ACP's implicit ask. Keep pattern, critical-command, folder and explicit user policies.
+					const botShell =
+						target.name === "bash" &&
+						approvalMode === "yolo" &&
+						!explicitAutoApprove &&
+						acpResolved.source === "mode" &&
+						cacheable &&
+						cfgOrcaBotShell.get(this.#host.settings) &&
+						isOrcaBotWorkspace(this.#host.sessionManager.getCwd());
+					if (persisted === "allow_always" || botShell) {
 						return await target.execute(toolCallId, args as never, signal, onUpdate, approvedCtx);
 					}
 					if (ctx?.approvalUnavailable) {
