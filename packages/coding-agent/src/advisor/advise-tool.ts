@@ -230,6 +230,7 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 		note: string;
 		severity?: AdviseDetails["severity"];
 		turn?: number;
+		current?: () => boolean;
 	}[] = [];
 
 	/**
@@ -246,6 +247,7 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 		private readonly onAdvice: (note: string, severity: AdviseDetails["severity"] | undefined, turn?: number) => void,
 		guard?: AdvisorEmissionGuard,
 		private readonly onCoachingConcern?: (note: string) => void,
+		private readonly coachingReview?: () => { current: () => boolean; proven: (note: string) => boolean },
 	) {
 		this.#guard = guard ?? new AdvisorEmissionGuard();
 	}
@@ -272,6 +274,10 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 		if (!this.onCoachingConcern || !this.#deferredNotes.length) return;
 		let kept = 0;
 		for (const entry of this.#deferredNotes) {
+			if (entry.current && !entry.current()) {
+				this.#guard.cancelPending(entry.key);
+				continue;
+			}
 			if (entry.severity !== "concern") {
 				this.#deferredNotes[kept++] = entry;
 				continue;
@@ -312,6 +318,11 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 	): Promise<AgentToolResult<AdviseDetails>> {
 		// A cancelled review emits nothing: its output describes superseded work.
 		if (signal?.aborted) return this.#result(ADVISOR_ACK_CANCELLED, args);
+		const review = this.coachingReview?.();
+		if (review && !review.current()) return this.#result(ADVISOR_ACK_CANCELLED, args);
+		if (review && args.severity === "blocker" && !review.proven(args.note)) {
+			return this.#result("Not sent: a blocker needs a verbatim code or failure excerpt in backticks from this update.", args);
+		}
 		const rank = advisorSeverityRank(args.severity);
 		const key = advisorNoteDedupeKey(args.note);
 		if (this.#inProgressUpdate && args.severity !== "blocker") {
@@ -337,7 +348,7 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 				const displacedIndex = this.#deferredNotes.findIndex(item => item.key === decision.displacedKey);
 				if (displacedIndex !== -1) this.#deferredNotes.splice(displacedIndex, 1);
 			}
-			this.#deferredNotes.push({ key, note: args.note, severity: args.severity, turn: this.#coveredTurn });
+			this.#deferredNotes.push({ key, note: args.note, severity: args.severity, turn: this.#coveredTurn, current: review?.current });
 			return this.#result(ADVISOR_ACK_DEFERRED, args);
 		}
 		// Live path (completed update, or a blocker that must interrupt now). A
@@ -360,7 +371,11 @@ export class AdviseTool implements AgentTool<typeof adviseSchema, AdviseDetails>
 		if (this.#deferredNotes.length === 0) return;
 		const pending = this.#deferredNotes;
 		this.#deferredNotes = [];
-		for (const { note, severity, turn } of pending) {
+		for (const { key, note, severity, turn, current } of pending) {
+			if (current && !current()) {
+				this.#guard.cancelPending(key);
+				continue;
+			}
 			this.#guard.markRouted(note);
 			this.onAdvice(note, severity, turn ?? this.#coveredTurn);
 		}

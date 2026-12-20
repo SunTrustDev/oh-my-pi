@@ -247,6 +247,15 @@ export class AdvisorEmissionGuard {
 		}
 	}
 
+	/** A superseded reservation was never delivered. A fresh review may raise it again. */
+	cancelPending(key: string): void {
+		this.#seen.delete(key);
+		const index = this.#seenOrder.indexOf(key);
+		if (index !== -1) this.#seenOrder.splice(index, 1);
+		const slot = this.#slots.findIndex(item => item.key === key && item.pending);
+		if (slot !== -1) this.#slots.splice(slot, 1);
+	}
+
 	/**
 	 * Mark a previously admitted pending note as routed to the primary (a
 	 * deferred flush delivered it). Its budget slot — when still within the

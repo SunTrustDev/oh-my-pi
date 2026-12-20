@@ -96,6 +96,7 @@ import { MODEL_ROLES } from "../config/model-roles";
 import { serviceTierForAllFamilies, serviceTierSettingToTier } from "../config/service-tier";
 import type { Settings } from "../config/settings";
 import type { CursorMcpResourceAdapter } from "../cursor";
+import { type CoachingSnapshot, coachingSnapshot, hasBlockerEvidence } from "../advisor/coaching";
 import { computeSessionToolSchemaTokens } from "./context-usage";
 import type { PlanModeState } from "../plan-mode/state";
 import advisorBoundaryGuidance from "../prompts/advisor/boundary-guidance.md" with { type: "text" };
@@ -134,7 +135,7 @@ import { getOpenAiRemoteCompactionPayload } from "./session-context";
 import { formatSessionDumpText } from "./session-dump-format";
 import type { CompactionEntry, SessionEntry } from "./session-entries";
 import { formatSessionHistoryMarkdown } from "./session-history-format";
-import type { SessionManager } from "./session-manager";
+import { extractSessionInit, type SessionManager } from "./session-manager";
 import { buildSessionMetadata } from "./session-metadata";
 import type { YieldQueue } from "./yield-queue";
 
@@ -1461,11 +1462,19 @@ export class SessionAdvisors {
 			// suppression reason, and pending-note displacement; the tool routes
 			// accepted notes and acknowledges truthfully. No separate accept wrapper.
 			const emissionGuard = new AdvisorEmissionGuard({ budgetPerUpdate });
+			let snapshot: CoachingSnapshot | undefined;
+			let evidence: readonly AgentMessage[] = [];
 			const adviseTool = new AdviseTool(
 				(note, severity, turn) => this.#routeAdvice(advisorRef, note, severity, turn),
 				emissionGuard,
 				config.coaching
 					? note => this.#host.yieldQueue.enqueue("advisor", { note, severity: "concern", advisor: advisorName })
+					: undefined,
+				config.coaching
+					? () => ({
+							current: snapshot?.current ?? (() => false),
+							proven: (note: string) => hasBlockerEvidence(note, evidence),
+						})
 					: undefined,
 			);
 
@@ -1821,6 +1830,24 @@ export class SessionAdvisors {
 				withImageDescriptions: message => this.#host.imageDescriptions?.withDescriptions(message) ?? message,
 				includeReasoning: descriptor.config.includeReasoning,
 				getModelIdentity: () => formatModelString(advisorRef.agent.requireModel()),
+				prepareReview: config.coaching
+					? (messages, fresh) => {
+							const agent = this.#host.agent;
+							snapshot = coachingSnapshot(messages, () => agent.state.messages, () =>
+								agent.peekSteeringQueue().some(m => m.role === "user" && !!m.parentIrc),
+							);
+							evidence = messages;
+							if (!fresh) return;
+							// session_init is appended after spawn. Never copy the worker system prompt.
+							const shared = extractSessionInit(this.#host.sessionManager.getEntries())?.context;
+							const parent = snapshot.parent;
+							const context = [
+								shared && `Shared assignment constraints:\n${shared}`,
+								parent && `Latest coordinator update:\n${parent}`,
+							].filter(Boolean).join("\n\n");
+							if (context) messages.unshift({ role: "user", content: context, timestamp: Date.now() });
+						}
+					: undefined,
 				beginAdvisorUpdate: inProgress => {
 					advisorRef.recorder.beginTurn();
 					// Flushes the deferred backlog on the in-progress→completed
