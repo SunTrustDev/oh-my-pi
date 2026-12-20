@@ -76,6 +76,8 @@ export interface AdvisorRuntimeHost {
 	 * Optional: hosts that omit it get no proactive maintenance.
 	 */
 	maintainContext?(incoming: AgentMessage, signal: AbortSignal): Promise<boolean>;
+	/** Add review data before both the chunked and single-block redaction/render paths. */
+	prepareReview?(messages: AgentMessage[], fresh: boolean): void;
 	/**
 	 * Called immediately before each `agent.prompt(batch)` cycle. Lets the host
 	 * clear per-update advisor state and apply the in-progress delivery policy.
@@ -1463,6 +1465,7 @@ export class AdvisorRuntime {
 					this.#holdSuperseded(batchText, rawMessages, finalTurns, wip);
 					continue;
 				}
+				this.host.prepareReview?.(preparedMessages, resetContext || this.agent.state.messages.length === 0);
 				// The single-block text is only needed when the multi-message split
 				// cannot be used or a failed turn requeues the batch, so render it on
 				// first use (with the thinking policy this batch was prepared under).
