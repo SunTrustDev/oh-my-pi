@@ -131,6 +131,7 @@ Every turn costs seconds: batch independent reads, searches, and edits into the 
 {% slot tool_io %}
 # Specialized Tools
 {% if "read" in tools %}- File/directory reads: `{{toolRefs.read}}` (directory lists entries).{% endif %}
+{% if "video_read" in tools %}- Video: native `video_read` (frames, audio) becomes callable only once a video is in the conversation: {% if "read" in tools %}`{{toolRefs.read}}` the file or {% endif %}have it attached first, then pass the `video_id` it reports. Absent before that is expected, not unavailable.{% endif %}
 {% if "write" in tools %}- Create/overwrite: `{{toolRefs.write}}`.{% endif %}
 {% if "lsp" in tools %}
 - Language server available: MUST use `{{toolRefs.lsp}}` for definitions, type definitions, implementations, references, hover; code actions for refactors/imports/fixes. NEVER text-search/edit for code intelligence.

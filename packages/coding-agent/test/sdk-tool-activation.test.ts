@@ -371,7 +371,7 @@ describe("createAgentSession defaultInactive tool activation", () => {
 	it("activates video_read only while the model can call it natively", async () => {
 		grantAuth("anthropic", "openai", "openai-codex");
 		const session = await open({ model: getBundledModel("anthropic", "claude-opus-5-5") });
-		const listed = () => promptText(session).includes("video_read");
+		const listed = () => promptText(session).includes("becomes callable only once a video is in the conversation");
 		expect(session.getActiveToolNames()).not.toContain("video_read");
 		expect(listed()).toBe(false);
 		for (const [model, active] of [
