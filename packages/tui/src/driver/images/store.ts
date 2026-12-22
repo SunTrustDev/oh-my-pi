@@ -250,8 +250,8 @@ export class TerminalImages {
 	readonly #files: BlobFiles | undefined;
 	readonly #screenRows: Accessor<number>;
 	readonly #encoding = new Set<Promise<unknown>>();
-	/** `#encoding`'s size, reactive (see {@link pending}). */
-	readonly #encodingCount = signal(0);
+	/** Whether `#encoding` holds any, reactive (see {@link pending}). */
+	readonly #busy = signal(false);
 
 	constructor(options: TerminalImagesOptions) {
 		this.#capabilities = options.capabilities;
@@ -627,16 +627,16 @@ export class TerminalImages {
 	 * rows written there are never painted again.
 	 */
 	pending(): boolean {
-		return this.#encodingCount() > 0;
+		return this.#busy();
 	}
 
 	/** Count `work` as running until it settles (see {@link pending}, {@link whenEncoded}). */
 	#track(work: Promise<unknown>): void {
 		this.#encoding.add(work);
-		this.#encodingCount.set(this.#encoding.size);
+		this.#busy.set(true);
 		void work.finally(() => {
 			this.#encoding.delete(work);
-			this.#encodingCount.set(this.#encoding.size);
+			this.#busy.set(this.#encoding.size > 0);
 		});
 	}
 
