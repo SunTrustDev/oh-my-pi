@@ -2,8 +2,10 @@
 
 Drives a real omp in real Orca tabs against a scripted local model, whose turns
 call the real `read` and `eval` tools, then judges captures of the Orca window:
-every test image is one solid color, and passes only when that color covers the
-image's area on screen. Bytes sent count for nothing.
+every test image is one color striped with a lighter one, and passes only when
+those cover the image's area on screen, stripes and all. A cell colored like the
+image, which is what a viewer without images gets, has the mean of both: it does
+not pass. Bytes sent count for nothing.
 
     python lab.py [--omp "omp"] [--runs 1] [--only SUBSTRING] [--out DIR]
 
@@ -17,6 +19,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from ctypes import wintypes
@@ -46,18 +49,28 @@ PALETTE = {
 }
 
 
+# Thinner than a cell is high, and off its rhythm: a cell averages both colors.
+STRIPE = 6
+
+
+def lighter(color) -> tuple[int, int, int]:
+    return tuple(round(c + (255 - c) * 0.6) for c in color)
+
+
 # ── images ────────────────────────────────────────────────────────────────
 
 
 def make_image(path: Path, fmt: str, color: tuple[int, int, int], size=(WIDTH, HEIGHT)) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGB", size, color)
+    for y in range(STRIPE, size[1], STRIPE * 2):
+        img.paste(lighter(color), (0, y, size[0], y + STRIPE))
     if fmt == "png":
         img.save(path)
     elif fmt == "jpg":
         img.save(path, quality=92)
     elif fmt == "webp":
-        img.save(path, quality=85)
+        img.save(path, quality=95)
     elif fmt == "webp-lossless":
         img.save(path, lossless=True)
     elif fmt == "webp-alpha":
@@ -77,9 +90,11 @@ def make_image(path: Path, fmt: str, color: tuple[int, int, int], size=(WIDTH, H
 
 def svg(color, size=(WIDTH, HEIGHT)) -> str:
     w, h = size
+    base, light = ("#" + bytes(c).hex() for c in (color, lighter(color)))
+    stripes = "".join(f"M0 {y}h{w}v{STRIPE}h-{w}z" for y in range(STRIPE, h, STRIPE * 2))
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}">'
-        f'<rect width="{w}" height="{h}" fill="#{color[0]:02x}{color[1]:02x}{color[2]:02x}"/></svg>'
+        f'<rect width="{w}" height="{h}" fill="{base}"/><path d="{stripes}" fill="{light}"/></svg>'
     )
 
 
@@ -201,8 +216,57 @@ def orca_window() -> int:
     return max(found)[1]
 
 
+def window_rect(hwnd: int) -> tuple[int, int, int, int]:
+    rect = wintypes.RECT()
+    # DWMWA_EXTENDED_FRAME_BOUNDS: without the invisible resize borders.
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rect), ctypes.sizeof(rect)):
+        ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect))
+    return rect.left, rect.top, rect.right, rect.bottom
+
+
+def is_covered() -> bool:
+    """Whether other windows cover the Orca window: it then stops painting, and captures show an old frame."""
+    user32, gdi32, dwmapi = ctypes.windll.user32, ctypes.windll.gdi32, ctypes.windll.dwmapi
+    target = orca_window()
+    if user32.IsIconic(target):
+        return True
+    left, top, right, bottom = window_rect(target)
+    visible = gdi32.CreateRectRgn(left, top, right, bottom)
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def subtract(hwnd, _):
+        if hwnd == target:
+            return False
+        cloaked = wintypes.DWORD()
+        dwmapi.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), 4)
+        see_through = user32.GetWindowLongW(hwnd, -20) & 0x20
+        if user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and not cloaked.value and not see_through:
+            other = gdi32.CreateRectRgn(*window_rect(hwnd))
+            gdi32.CombineRgn(visible, visible, other, 4)
+            gdi32.DeleteObject(other)
+        return True
+
+    user32.EnumWindows(subtract, 0)
+    box = wintypes.RECT()
+    gdi32.GetRgnBox(visible, ctypes.byref(box))
+    gdi32.DeleteObject(visible)
+    # A sliver at an edge does not count.
+    return min(box.right - box.left, box.bottom - box.top) < 20
+
+
+def wait_uncovered():
+    """Pause while the Orca window is covered."""
+    if not is_covered():
+        return
+    print("  Orca is covered by other windows: waiting for it to be visible", flush=True)
+    while is_covered():
+        time.sleep(2)
+    time.sleep(5)
+
+
 def capture(path: Path) -> np.ndarray:
-    """The Orca window's own pixels, even where another window covers it."""
+    """The Orca window's own pixels, even where another window covers part of it."""
+    wait_uncovered()
     user32, gdi32 = ctypes.windll.user32, ctypes.windll.gdi32
     for name in ("GetWindowDC", "CreateCompatibleDC", "CreateCompatibleBitmap", "SelectObject"):
         getattr(user32 if name == "GetWindowDC" else gdi32, name).restype = ctypes.c_void_p
@@ -267,8 +331,12 @@ class Tab:
 
 
 def coverage(pixels: np.ndarray, color, scale: float, size=(WIDTH, HEIGHT)) -> float:
-    """Share of the image's nominal screen area drawn in its color; 0 when it is not one rectangle without gaps."""
-    near = np.abs(pixels - np.array(color, dtype=np.int16)).max(axis=2) <= 26
+    """Share of the image's nominal screen area it covers; 0 when it is not one rectangle without gaps, or has no stripes."""
+    base, light = (np.array(c, dtype=np.float32) for c in (color, lighter(color)))
+    # How far from one color to the other each pixel is, and whether it lies between them.
+    step = light - base
+    at = ((pixels - base) @ step / (step @ step)).clip(0, 1)
+    near = np.abs(pixels - base - at[:, :, None] * step).max(axis=2) <= 26
     wide = size[0] * scale / 3
     rows = np.flatnonzero(near.sum(axis=1) >= wide)
     if len(rows) == 0:
@@ -280,6 +348,9 @@ def coverage(pixels: np.ndarray, color, scale: float, size=(WIDTH, HEIGHT)) -> f
         return 0.0
     box = near[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
     if box.mean() < 0.97:
+        return 0.0
+    shade = at[rows[0] : rows[-1] + 1, columns[0] : columns[-1] + 1]
+    if min((shade < 0.2).mean(), (shade > 0.8).mean()) < 0.2:
         return 0.0
     return float(box.sum()) / (size[0] * size[1] * scale * scale)
 
@@ -531,7 +602,8 @@ class Lab:
         paths = []
         for fmt in ("png", "webp-lossless", "gif", "webp-alpha"):
             # Noise too faint for the color check, which no format compresses.
-            noise = rng.integers(-12, 13, (size[1], size[0], 3)) + np.array(PALETTE[fmt])
+            striped = np.arange(size[1])[:, None, None] // STRIPE % 2
+            noise = rng.integers(-12, 13, (size[1], size[0], 3)) + np.where(striped, lighter(PALETTE[fmt]), PALETTE[fmt])
             path = self.work / "flipped" / f"{fmt}.png"
             path.parent.mkdir(parents=True, exist_ok=True)
             Image.fromarray(noise.clip(0, 255).astype(np.uint8)).save(path)
@@ -546,6 +618,33 @@ class Lab:
             orca("switch", "--terminal", self.home)
         tab.wait_for("done-flipped", 60)
         self.judge("flipped while sending", "read", self.shoot(tab, "flipped", 6), ["gif", "webp-alpha"], size=size)
+        tab.close()
+        self.home_tab()
+
+    def covered(self):
+        """Images drawn in the shown tab while another window covers all of Orca, then uncovered."""
+        if not self.wanted("covered"):
+            return
+        formats = ("png", "webp", "gif")
+        paths = [self.image("covered", f) for f in formats]
+        SCRIPTS["covered"] = [[{"name": "read", "arguments": {"path": p, "i": "Reading"}} for p in paths], "done-covered"]
+        wait_uncovered()
+        rect = window_rect(orca_window())
+        size = f"{rect[2] - rect[0]}x{rect[3] - rect[1]}+{rect[0]}+{rect[1]}"
+        script = f"import tkinter as t; w = t.Tk(); w.overrideredirect(1); w.geometry('{size}'); w.attributes('-topmost', 1); w.mainloop()"
+        script = "import ctypes; ctypes.windll.user32.SetProcessDPIAware(); " + script
+        cover = subprocess.Popen([sys.executable, "-c", script])
+        try:
+            time.sleep(4)
+            hidden = is_covered()
+            tab = Tab("lab-covered", self.omp("--no-session", '"lab:covered"'), self.work)
+            tab.show()
+            tab.wait_for("done-covered", 60)
+            time.sleep(3)
+        finally:
+            cover.kill()
+        self.record("window covered", "was covered", hidden)
+        self.judge("window covered", "read", self.shoot(tab, "covered"), formats)
         tab.close()
         self.home_tab()
 
@@ -622,6 +721,7 @@ class Lab:
                 self.counts()
                 self.tall()
                 self.flipped()
+                self.covered()
                 self.late()
                 self.missing()
                 mine = self.results[before:]
