@@ -1489,6 +1489,7 @@ export class TermBackend {
 		const viewport: string[] = [];
 		/** Viewport rows of a block whose head is in history right above the viewport: its images may reach up there. */
 		let joinedEnd = 0;
+		let originalRows: (string | undefined)[] | undefined;
 		if (summary > 0) {
 			const theme = this.#options.theme();
 			viewport.push(truncate(theme.fg("dim", `⋯ ${summary} more running`), width, ""));
@@ -1576,7 +1577,11 @@ export class TermBackend {
 				rows: viewport.length + dockRows,
 				span,
 			};
-			if (joinedEnd > 0) dropCutImages(viewport, 0, joinedEnd, screenAbove(this.#nextPin, width, height));
+			if (joinedEnd > 0) {
+				dropCutImages(viewport, 0, joinedEnd, screenAbove(this.#nextPin, width, height), (row, original) => {
+					(originalRows ??= [])[row] = original;
+				});
+			}
 		} else if (joinedEnd > 0) dropCutImages(viewport, 0, joinedEnd);
 		const dockTop = viewport.length;
 		for (const placed of dock) {
@@ -1597,7 +1602,13 @@ export class TermBackend {
 		if (layer.length > 0) for (; free > 0; free--) viewport.push("");
 		for (const node of layer) place(viewport, node);
 		this.#hits = hits;
-		return { ...(history ? { history } : {}), viewport, cursor };
+		return {
+			...(history ? { history } : {}),
+			viewport,
+			// A sheet may cover the image, and hidden rows moved the indexes.
+			...(originalRows && hidden <= 0 && layer.length === 0 ? { originalRows } : {}),
+			cursor,
+		};
 	}
 
 	/** Copy selected fullscreen transcript text. False leaves the key available to the focused widget. */

@@ -101,6 +101,11 @@ export interface FramePlan {
 	readonly history?: HistoryBatch;
 	/** The complete mutable screen image anchored below history (no row wider than the screen). */
 	readonly viewport: readonly string[];
+	/**
+	 * Original strings at indexes where an image was cut because its first rows are in history above the
+	 * viewport: a write that carries those rows too draws the whole image.
+	 */
+	readonly originalRows?: readonly (string | undefined)[];
 	/** Hardware cursor inside the viewport, or null to hide it. */
 	readonly cursor: { readonly row: number; readonly col: number } | null;
 	/** A fullscreen layer drawn on the alternate screen instead of the inline viewport. */
