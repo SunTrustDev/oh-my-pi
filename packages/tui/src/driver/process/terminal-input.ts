@@ -178,8 +178,6 @@ const nativeConsoleMode: ConsoleMode = {
 };
 
 const DA1 = "\x1b[c";
-/** XTSMGRAPHICS: read the SIXEL geometry. */
-const SIXEL_GEOMETRY_QUERY = "\x1b[?2;1;0S";
 /** Image id of the kitty file query (`a=q` keeps nothing under it). */
 const KITTY_FILE_QUERY_ID = 1;
 /** Bound a shutdown drain even on a silent terminal. After the barrier, wait out one quiet input window. */
@@ -354,8 +352,7 @@ export class ProcessTerminalInput implements TerminalInput {
 	#kittyFileQuery: { ok: boolean } | null = null;
 	#sixelAdvertised = false;
 	#sixelGeometry = false;
-	/** Hears each XTSMGRAPHICS geometry reply once {@link queryGraphics} was used. */
-	#onGraphicsReply: (() => void) | undefined;
+	#onGraphicsReply: (id: number, ok: boolean) => void = () => {};
 	#forcedImages: boolean;
 	/** The attached tmux client draws SIXEL (asked once). */
 	#tmuxClientSixel: boolean | undefined;
@@ -682,7 +679,6 @@ export class ProcessTerminalInput implements TerminalInput {
 		this.#titlePushed = false;
 		this.#sixelAdvertised = false;
 		this.#sixelGeometry = false;
-		this.#onGraphicsReply = undefined;
 		this.#notifyProbe = null;
 		this.#glyphPhase = "idle";
 		this.#helloSent = false;
@@ -795,10 +791,8 @@ export class ProcessTerminalInput implements TerminalInput {
 		});
 	}
 
-	queryGraphics(onReply: () => void): void {
-		if (!this.#started) return;
-		this.#onGraphicsReply = onReply;
-		this.#port.write(SIXEL_GEOMETRY_QUERY);
+	onGraphicsReply(listener: (id: number, ok: boolean) => void): void {
+		this.#onGraphicsReply = listener;
 	}
 
 	passthrough(sequence: string): string {
@@ -1337,10 +1331,7 @@ export class ProcessTerminalInput implements TerminalInput {
 		const env = this.#env;
 		// Windows Terminal advertises SIXEL in DA1 and draws it, but answers no XTSMGRAPHICS.
 		const windowsTerminal = Boolean(env.WT_SESSION) && !this.#identity.ssh && this.#identity.multiplexer === null;
-		// Orca's DA1 speaks for a hidden pane too, but only a shown one answers XTSMGRAPHICS: requiring it left
-		// a session started in a background tab without images. Orca sets the hint only while images are enabled.
-		const orca = this.#identity.multiplexer === "orca" && Boolean(env.ORCA_IMAGE_PROTOCOL);
-		if (!this.#sixelGeometry && !windowsTerminal && !orca) return;
+		if (!this.#sixelGeometry && !windowsTerminal) return;
 		// tmux answers DA1 and XTSMGRAPHICS for itself; only its record of the client says SIXEL reaches it.
 		if (this.#multiplexer === "tmux") {
 			this.#tmuxClientSixel ??= tmuxClientRendersSixel(env, this.#tmux);
@@ -1428,7 +1419,6 @@ export class ProcessTerminalInput implements TerminalInput {
 				if (reply.item !== 2) return;
 				const [width = 0, height = 0] = reply.values;
 				this.#sixelGeometry = reply.status === 0 && width > 0 && height > 0;
-				this.#onGraphicsReply?.();
 				this.#decideSixel();
 				return;
 			}
@@ -1453,6 +1443,7 @@ export class ProcessTerminalInput implements TerminalInput {
 			}
 			case "kittyGraphics":
 				if (this.#kittyFileQuery && reply.id === KITTY_FILE_QUERY_ID) this.#kittyFileQuery.ok = reply.ok;
+				if (reply.id !== null) this.#onGraphicsReply(reply.id, reply.ok);
 				return;
 			case "da2":
 			case "dsr":

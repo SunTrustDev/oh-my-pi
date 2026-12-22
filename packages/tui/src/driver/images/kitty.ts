@@ -21,7 +21,7 @@
  */
 import type { TerminalCapabilities } from "../contract";
 import { PLACEHOLDER_DIACRITICS } from "./diacritics";
-import { insideMultiplexer } from "../mux/detect";
+import { insideMultiplexer, insideOrcaKitty } from "../mux/detect";
 import { wrapPassthrough } from "../mux/tmux";
 
 type Multiplexer = TerminalCapabilities["multiplexer"];
@@ -84,6 +84,14 @@ export function kittyQueryFile(path: string, id: number): string | null {
 	return payload === null ? null : apc(`a=q,t=f,f=100,i=${id};${payload}`);
 }
 
+/** Image ids of {@link kittyQuery} start above this, clear of real images' 24-bit ids. */
+export const KITTY_QUERY_ID_BASE = 0x4000_0000;
+
+/** Ask for a reply numbered `n` (`a=q` with one pixel: any terminal drawing kitty graphics says `OK` and keeps nothing). */
+export function kittyQuery(n: number): string {
+	return apc(`a=q,i=${KITTY_QUERY_ID_BASE + n},s=1,v=1,f=24`, "AAAA");
+}
+
 /** A 1×1 PNG: the file a {@link kittyQueryFile} probe names. */
 export const KITTY_PROBE_PNG: Uint8Array = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
@@ -132,9 +140,18 @@ export function kittyPlace(place: KittyPlacement, multiplexer: Multiplexer = nul
 	return wrapPassthrough(apc(control), multiplexer);
 }
 
-/** Create the virtual placement Unicode placeholder cells of `place.placement` refer to. */
-export function kittyVirtualPlace(place: KittyPlacement, multiplexer: Multiplexer = null): string {
-	let control = `a=p,U=1,q=2,i=${place.id}`;
+/**
+ * Transmit PNG data (base64) with the virtual placement its placeholder cells refer to, replacing
+ * what the id showed. Reports failure only.
+ */
+export function kittyTransmitVirtual(data: string, place: KittyPlacement & { readonly placement: number }): string {
+	const { id, placement, columns, rows } = place;
+	return chunked(`a=T,U=1,f=100,q=1,i=${id},p=${placement},c=${columns},r=${rows}`, data, null);
+}
+
+/** Create the virtual placement Unicode placeholder cells of `place.placement` refer to; `quiet` 1 reports failure. */
+export function kittyVirtualPlace(place: KittyPlacement, multiplexer: Multiplexer = null, quiet: 1 | 2 = 2): string {
+	let control = `a=p,U=1,q=${quiet},i=${place.id}`;
 	if (place.placement !== undefined) control += `,p=${place.placement}`;
 	control += `,c=${place.columns},r=${place.rows}`;
 	return wrapPassthrough(apc(control), multiplexer);
@@ -370,6 +387,7 @@ export function kittyPlaceholdersSupported(
 	if (flag(env.PI_NO_KITTY_PLACEHOLDERS) === true) return false;
 	const forced = flag(env.PI_KITTY_PLACEHOLDERS);
 	if (forced !== undefined) return forced;
+	if (insideOrcaKitty(env)) return true;
 	const herdr = Boolean(env.HERDR_ENV || env.HERDR_PANE_ID || env.HERDR_TAB_ID || env.HERDR_WORKSPACE_ID);
 	const forcedKitty = env.PI_FORCE_IMAGE_PROTOCOL?.trim().toLowerCase() === "kitty";
 	if (forcedKitty && (herdr || Boolean(env.TMUX))) return true;
@@ -379,14 +397,14 @@ export function kittyPlaceholdersSupported(
 
 /**
  * Whether to ask a terminal if it reads kitty images from our files (`t=f`): kitty graphics,
- * reached directly on this machine. Over SSH our files are elsewhere, and a multiplexer does not
- * route the answer back. `PI_NO_KITTY_FILES` turns file transfer off.
+ * reached directly on this machine. Over SSH our files are elsewhere, a multiplexer does not
+ * route the answer back, and Orca gets reduced pictures (see `TerminalImagesOptions.sharedStore`). `PI_NO_KITTY_FILES` turns file transfer off.
  */
 export function kittyFilesProbeable(
 	env: Readonly<Record<string, string | undefined>>,
 	terminal: { readonly images: TerminalCapabilities["images"]; readonly ssh: boolean },
 ): boolean {
-	if (terminal.images !== "kitty" || terminal.ssh || insideMultiplexer(env)) return false;
+	if (terminal.images !== "kitty" || terminal.ssh || insideMultiplexer(env) || insideOrcaKitty(env)) return false;
 	return flag(env.PI_NO_KITTY_FILES) !== true;
 }
 

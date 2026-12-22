@@ -941,14 +941,7 @@ export class TermBackend {
 	};
 
 	#paint(node: UiNode, width: number, height?: number): Block {
-		const images = this.#driver.images;
-		if (!images) return paintNode(this.#env, node, width, height);
-		images.painting = node;
-		try {
-			return paintNode(this.#env, node, width, height);
-		} finally {
-			images.painting = undefined;
-		}
+		return paintNode(this.#env, node, width, height);
 	}
 
 	/**

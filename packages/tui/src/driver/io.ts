@@ -91,8 +91,8 @@ export interface TerminalInput extends Pick<
 	setCursorShape(shape: CursorShape): void;
 	/** Output must re-assert bracketed paste ahead of each write (the host may reset it). */
 	readonly rearmsPaste: boolean;
-	/** Ask the terminal's image layer for its SIXEL geometry; `onReply` hears every answer (see `ImageLiveness`). */
-	queryGraphics?(onReply: () => void): void;
+	/** `listener` hears every kitty graphics reply: the id it is about and whether it says `OK` (see `ImageFeed`). */
+	onGraphicsReply?(listener: (id: number, ok: boolean) => void): void;
 	/** The terminal went away (stdin ended, closed or failed) while started. */
 	onDisconnect(listener: (reason: string) => void): () => void;
 	/**

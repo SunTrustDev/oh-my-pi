@@ -3,7 +3,14 @@
  * startup probes refine.
  */
 import type { TerminalCapabilities } from "../contract";
-import { classifyMultiplexer, contractMultiplexer, type Env, hasMultiplexerSession, isSsh } from "../mux/detect";
+import {
+	classifyMultiplexer,
+	contractMultiplexer,
+	type Env,
+	hasMultiplexerSession,
+	isSsh,
+	insideOrcaKitty,
+} from "../mux/detect";
 import { emojiSupportFor, type TerminalId, TERMINAL_PROFILES } from "./identity";
 import { kittyPlaceholdersSupported } from "../images/kitty";
 
@@ -107,7 +114,7 @@ function imageProtocolFromTerm(id: TerminalId, env: Env): TerminalCapabilities["
 
 /**
  * The image protocol to use without probing: the terminal's own (Warp's only
- * off Windows), else what `TERM` says; none for hosts that draw no graphics
+ * off Windows; Orca's while its images are on), else what `TERM` says; none for hosts that draw no graphics
  * (Paseo, Herdr) and for Kitty graphics behind a tmux that drops passthrough
  * or a client without Unicode placeholders.
  * Null means "none known" (the startup probe may still find SIXEL).
@@ -115,6 +122,7 @@ function imageProtocolFromTerm(id: TerminalId, env: Env): TerminalCapabilities["
 export function imageProtocolFromEnv(id: TerminalId, env: Env, context: ImageContext): TerminalCapabilities["images"] {
 	const forced = forcedImageProtocol(env);
 	if (forced !== undefined) return forced;
+	if (insideOrcaKitty(env)) return "kitty";
 	const images =
 		id === "warp"
 			? context.platform === "win32" || context.wsl
