@@ -227,6 +227,11 @@ export class TerminalImages {
 		this.#dirty = true;
 	}
 
+	/** Whether any image was ever painted for a terminal that draws images (history may still show it). */
+	get used(): boolean {
+		return this.#seq > 0;
+	}
+
 	/**
 	 * The rows `source` takes under `request`, for the current terminal.
 	 * Must run inside a reactive owner (a painter): the image stays
