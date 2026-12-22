@@ -292,6 +292,7 @@ test("the images of a long transcript are prepared together, not each once those
 			pending: () => true,
 		},
 	});
+	for (const node of surface.main()) settle(node);
 	try {
 		backend.start();
 		expect(asked.size).toBe(40);
