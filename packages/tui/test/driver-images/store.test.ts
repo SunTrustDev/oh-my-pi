@@ -479,6 +479,7 @@ describe("TerminalImages: kitty file transfer", () => {
 					await Bun.write(file, bytes);
 					return file;
 				},
+				viewable: async () => null,
 			},
 		};
 	}
