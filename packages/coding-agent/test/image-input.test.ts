@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { InvalidImageDataError } from "@oh-my-pi/pi-coding-agent/utils/image-input";
 import { readImageMetadata, TempDir } from "@oh-my-pi/pi-utils";
 import { loadImageAttachmentInput, loadImageInput } from "../src/utils/image-loading";
-import { readRgba } from "../src/utils/image-resize";
+import { readRgba } from "@oh-my-pi/pi-utils/rgba";
 
 const GRAY_1X1_PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC",

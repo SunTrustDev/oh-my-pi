@@ -3,9 +3,9 @@ import {
 	fitImage,
 	formatDimensionNote,
 	readImageHeaderDimensions,
-	readRgba,
 	resizeImage,
 } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
+import { readRgba } from "@oh-my-pi/pi-utils/rgba";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 
 describe("readImageHeaderDimensions", () => {

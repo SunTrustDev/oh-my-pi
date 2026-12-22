@@ -12,7 +12,7 @@ import {
 	showProviderIconsFrom,
 	writeProviderIconValue,
 } from "@oh-my-pi/pi-coding-agent/config/provider-icons";
-import { readRgba } from "@oh-my-pi/pi-coding-agent/utils/image-resize";
+import { readRgba } from "@oh-my-pi/pi-utils/rgba";
 import { encodeRawPng } from "@oh-my-pi/pi-coding-agent/utils/png-encode";
 import { removeSyncWithRetries } from "@oh-my-pi/pi-utils";
 
