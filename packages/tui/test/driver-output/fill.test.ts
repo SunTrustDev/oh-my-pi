@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { anchoredRows, RESERVED_ROW } from "@oh-my-pi/pi-tui/driver/images/anchor";
 import { lines, Vt } from "./vt";
 
 const SYNC_BEGIN = "\x1b[?2026h";
@@ -118,4 +119,36 @@ describe("history fill", () => {
 		expect(vt.writes.length - mark).toBe(1);
 		expect(vt.transcript()).toEqual([...lines("h", 1, 40), "live"]);
 	});
+
+	it.each([
+		["one write", 20, 20],
+		["a fill", 400, 200],
+	])(
+		"draws an image whole that reaches from the viewport up into replayed history (%s)",
+		async (_how, count, columns) => {
+			const vt = new Vt({ columns, rows: 8 });
+			const image = '\x1bP9;1;0q"1;1;8;8#0!8~\x1b\\';
+			const [head1, head2, tail1, drawn] = anchoredRows(image, 4) as [string, string, string, string];
+			const live = lines("live", 1, 6);
+			const viewport = [tail1, RESERVED_ROW, ...live];
+			vt.present({
+				history: { id: 1, rows: [...longHistory(count, columns - 1), head1, head2], kind: "replay" },
+				viewport,
+				originalRows: [undefined, drawn],
+				cursor: null,
+			});
+			await drain(vt);
+			const bytes = vt.writes.join("");
+			expect(bytes.split(image).length - 1).toBe(1);
+			// The whole history precedes it: its first rows were on screen when it drew.
+			expect(bytes.indexOf(image)).toBeGreaterThan(bytes.lastIndexOf(`h${count}.`));
+
+			// Later frames repeat the cut row: they must leave the drawn image alone.
+			const mark = vt.writes.length;
+			vt.present({ viewport: [...viewport.slice(0, -1), "typing"], originalRows: [undefined, drawn], cursor: null });
+			expect(vt.since(mark)).toContain("typing");
+			expect(vt.since(mark)).not.toContain(RESERVED_ROW);
+			expect(vt.since(mark)).not.toContain(image);
+		},
+	);
 });

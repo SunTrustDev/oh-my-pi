@@ -33,7 +33,7 @@
 import { logger } from "@oh-my-pi/pi-utils";
 import { widthEpoch } from "../../text/width";
 import type { FramePlan, HistoryBatch } from "../contract";
-import { dropCutImages, RESERVED_ROW } from "../images/anchor";
+import { anchoredRise, dropCutImages, RESERVED_ROW } from "../images/anchor";
 import { kittyReferences } from "../images/kitty";
 import { alternatePlacement, rasterDamage } from "../images/viewport";
 import type { ScreenSwitch } from "../io";
@@ -259,6 +259,8 @@ interface Fill {
 	readonly above: FillRow[];
 	/** The viewport (normalized, at most a screen) and its cursor, as last presented. */
 	viewport: string[];
+	/** The viewport's rows before their images were cut (see {@link FramePlan.originalRows}), normalized. */
+	originals: readonly (string | undefined)[] | undefined;
 	cursor: FramePlan["cursor"];
 	/** The screen as drawn, top to bottom. */
 	screen: string[];
@@ -774,6 +776,8 @@ export class FrameWriter {
 	#frameViewport(frame: FramePlan): {
 		readonly rows: string[];
 		readonly widths: number[];
+		/** {@link FramePlan.originalRows}, normalized. */
+		readonly originals: readonly (string | undefined)[] | undefined;
 		readonly cursor: FramePlan["cursor"];
 	} {
 		this.#clipped = Math.max(0, frame.viewport.length - this.#rows);
@@ -793,7 +797,11 @@ export class FrameWriter {
 					? { row: frame.cursor.row - this.#clipped, col: frame.cursor.col }
 					: null
 				: frame.cursor;
-		return { rows, widths, cursor };
+		const originals =
+			this.#clipped > 0
+				? undefined
+				: frame.originalRows?.map(row => (row === undefined ? undefined : normalizeRow(row, this.#columns)));
+		return { rows, widths, originals, cursor };
 	}
 
 	#paintInline(frame: FramePlan, prefix: string): number | undefined {
@@ -835,7 +843,7 @@ export class FrameWriter {
 		let viewportWidths: (number | undefined)[] = framed.widths;
 		const cursor = framed.cursor;
 		if (history?.kind === "replay" && this.#topKnown() && this.#fills(history, viewport.length)) {
-			return this.#beginFill(clearing ? "rebuild" : "append", history, viewport, cursor, lead);
+			return this.#beginFill(clearing ? "rebuild" : "append", history, viewport, framed.originals, cursor, lead);
 		}
 		const past: string[] = [];
 		const pastWidths: (number | undefined)[] = [];
@@ -916,6 +924,17 @@ export class FrameWriter {
 					}
 					shift = diffs >= 3 && moved >= 2;
 				}
+			}
+		}
+		// An image reaching from the viewport up into the history this write carries is drawn whole. The
+		// model keeps the cut row, which later frames repeat, so none of them erases it.
+		if (framed.originals && past.length > 0) {
+			for (let i = 0; i < viewport.length; i++) {
+				const original = framed.originals[i];
+				if (original === undefined || anchoredRise(original) > past.length + i) continue;
+				stream[past.length + i] = original;
+				streamWidths[past.length + i] = undefined;
+				shift = false;
 			}
 		}
 		const pen = shift
@@ -1051,6 +1070,7 @@ export class FrameWriter {
 		kind: Fill["kind"],
 		history: HistoryBatch,
 		viewport: string[],
+		originals: Fill["originals"],
 		cursor: FramePlan["cursor"],
 		lead: string,
 	): number {
@@ -1062,6 +1082,7 @@ export class FrameWriter {
 			above: [],
 			// History under an empty viewport ends with the row the cursor parks on.
 			viewport: empty ? [""] : viewport,
+			originals,
 			cursor: empty ? null : cursor,
 			screen: [],
 			scheduled: false,
@@ -1083,9 +1104,10 @@ export class FrameWriter {
 
 	/** A frame during a fill: its history joins the queue's end, the screen is redrawn in place. */
 	#paintFill(fill: Fill, frame: FramePlan, prefix: string, history: HistoryBatch | undefined): number | undefined {
-		const { rows, cursor } = this.#frameViewport(frame);
+		const { rows, originals, cursor } = this.#frameViewport(frame);
 		const empty = rows.length === 0;
 		fill.viewport = empty ? [""] : rows;
+		fill.originals = originals;
 		fill.cursor = empty ? null : cursor;
 		this.#layoutFill(fill, fill.viewport.length, history ? this.#fillRows(history) : []);
 		const screen = this.#fillScreen(fill, false);
@@ -1113,13 +1135,16 @@ export class FrameWriter {
 
 	/**
 	 * The screen rows: history above the viewport, then the viewport. Marks go
-	 * only into the write that ends the fill (the rows stay put after it).
-	 * Before that, the screen is drawn on its own: an anchored image whose
-	 * first rows are not on it cannot be drawn (see `anchor.ts`).
+	 * only into the write that ends the fill (the rows stay put after it), and
+	 * so do images reaching from the viewport up into history: before that, the
+	 * screen is drawn on its own, and an anchored image whose first rows are
+	 * not on it cannot be drawn (see `anchor.ts`).
 	 */
 	#fillScreen(fill: Fill, final: boolean): string[] {
 		const screen = fill.above.map(row => (final ? row.marked : row.plain));
-		for (const row of fill.viewport) screen.push(row);
+		for (let i = 0; i < fill.viewport.length; i++) {
+			screen.push((final ? fill.originals?.[i] : undefined) ?? fill.viewport[i]!);
+		}
 		if (!final) dropCutImages(screen, 0);
 		return screen;
 	}
