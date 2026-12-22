@@ -11,6 +11,7 @@ import {
 	kittyPlace,
 	kittyPlacementRows,
 	kittyPlaceholderRows,
+	kittyReferences,
 	kittyPlaceholdersFit,
 	kittyPlaceholdersSupported,
 	kittyQueryFile,
@@ -240,4 +241,11 @@ describe("anchored sequences", () => {
 		expect(sixelBackground({ background: null, dark: true })).toBe(0);
 		expect(sixelBackground({ background: null, dark: false })).toBe(0xffffff);
 	});
+});
+
+it("finds the image of placeholder cells whatever their background color", () => {
+	const place = { id: 0x01_02_03, placement: 7, columns: 3, rows: 1 };
+	// Backgrounds whose channels read like SGR codes: reset, foreground, underline.
+	const rows = kittyPlaceholderRows(place, { colors: [0x00_26_3a, 0x26_02_ff, 0x3a_3b_27] });
+	expect(kittyReferences(rows)).toEqual(new Map([[0x01_02_03, new Set([7])]]));
 });

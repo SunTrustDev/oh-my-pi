@@ -84,6 +84,19 @@ describe("terminalBlobFiles", () => {
 		expect(fs.readFileSync(`${freshPath}.png`)).toEqual(fresh);
 	});
 
+	it("names a file to open by its type, stored before or not", async () => {
+		using tempDir = TempDir.createSync("omp-blob-files-viewable-");
+		const store = new blobs.BlobStore(path.join(tempDir.path(), "blobs"));
+		const files = blobs.terminalBlobFiles(store);
+		store.putSync(data);
+		for (const bytes of [data, Buffer.from("fresh-bytes")]) {
+			const file = await files.viewable(hash(bytes), bytes, "image/webp");
+			expect(path.basename(file!)).toBe(`${hash(bytes)}.webp`);
+			expect(fs.readFileSync(file!)).toEqual(bytes);
+		}
+		expect(await files.viewable(hash(data), data, "text/html")).toBeNull();
+	});
+
 	it("reads a noted source file while it keeps its size and mtime, else persists the bytes", async () => {
 		using tempDir = TempDir.createSync("omp-blob-files-source-");
 		const store = new blobs.BlobStore(path.join(tempDir.path(), "blobs"));

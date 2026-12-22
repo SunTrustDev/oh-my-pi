@@ -353,6 +353,12 @@ export function terminalBlobFiles(store: BlobStore): BlobFiles {
 			const stored = await store.put(data, { hash: id, extension: blobExtensionForImageMimeType(mime) });
 			return fsp.realpath(stored.path);
 		},
+		async viewable(id, bytes, mime) {
+			const extension = blobExtensionForImageMimeType(mime);
+			if (!BLOB_HASH_RE.test(id) || !extension) return null;
+			const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+			return fsp.realpath((await store.put(data, { hash: id, extension })).displayPath);
+		},
 	};
 }
 

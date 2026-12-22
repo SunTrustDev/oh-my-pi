@@ -25,6 +25,8 @@ export interface BlobFiles {
 	 * address ({@link blobId}) is `id`: an existing one, or one written now. Null when none can be had.
 	 */
 	file(id: string, bytes: Uint8Array, mime: string): Promise<string | null>;
+	/** As {@link file}, but a path whose extension tells `mime`, for a person to open. */
+	viewable(id: string, bytes: Uint8Array, mime: string): Promise<string | null>;
 }
 
 const registry = new Map<string, BlobEntry>();
