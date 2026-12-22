@@ -19,6 +19,7 @@ import { resolveJamoWidth } from "./caps/identity";
 import { isWsl } from "./caps/env";
 import type { FramePlan, InputEvent, ReplayListener, TerminalCapabilities, TerminalDriver } from "./contract";
 import { blobFiles, blobId } from "../native/blobs";
+import { ImageLiveness } from "./images/liveness";
 import { KITTY_PROBE_PNG, kittyFilesProbeable, kittyPlaceholdersSupported, TerminalImages } from "./images";
 import type { CursorShape, MouseTracking, TerminalIdentity, TerminalInput, TerminalPort } from "./io";
 import { isHerdrDesktopTerminal } from "./mux/detect";
@@ -157,9 +158,15 @@ export function createTerminalDriver(
 				},
 			});
 	const base: OutputSink = options.sink ?? stream!;
+	// Follows output with image liveness queries (which are output themselves: `asking`).
+	const follow: { output?: () => void } = {};
+	let asking = false;
 	// Hosts reset bracketed paste (iTerm2's state toggle, tmux panes): re-assert it with output.
 	const sink: OutputSink = {
-		write: data => base.write(half.input?.rearmsPaste ? `\x1b[?2004h${data}` : data),
+		write: data => {
+			base.write(half.input?.rearmsPaste ? `\x1b[?2004h${data}` : data);
+			follow.output?.();
+		},
 		flush: () => base.flush(),
 	};
 	const port: TerminalPort = { write: data => sink.write(data) };
@@ -374,9 +381,31 @@ export function createTerminalDriver(
 	let released = false;
 	let sessionEpoch = 0;
 	let stopping: Promise<void> | undefined;
+	const liveness = new ImageLiveness({
+		ask: () => {
+			asking = true;
+			try {
+				terminal.queryGraphics?.(() => liveness.answered());
+			} finally {
+				asking = false;
+			}
+		},
+		restore: () => driver.resetDisplay(),
+		schedule: (ms, run) => {
+			const timer = setTimeout(run, ms);
+			timer.unref?.();
+			return () => clearTimeout(timer);
+		},
+	});
+	follow.output = () => {
+		if (running && !asking && images.used && env.ORCA_IMAGE_PROTOCOL && terminal.identity.multiplexer === "orca") {
+			liveness.wrote();
+		}
+	};
 	const stopWriter = (emergency = false): void => {
 		cancelKittyHold?.();
 		stopStallPoll();
+		liveness.stop();
 		writer.stop(emergency);
 	};
 	const waitBounded = async (ms: number, pending?: Promise<void>): Promise<void> => {
