@@ -109,11 +109,14 @@ export interface FramePlan {
 
 /** The inline-image side of a driver, as the frame loop needs it. */
 export interface FrameImageSettler {
+	/** The top-level block being painted, set around its paint: the budget ranks its images by the block's position. */
+	painting: object | undefined;
 	/**
 	 * After painting a frame: true when the image budget demoted or restored
 	 * images, so the frame must be painted again before it is presented.
+	 * `position` orders the blocks named by `painting`; undefined for one outside the document.
 	 */
-	settle(): boolean;
+	settle(position?: (block: object) => number | undefined): boolean;
 }
 
 /** A rebuilt normal screen may retain the dock position; an ordinary display reset starts fresh. */

@@ -103,6 +103,39 @@ describe("image painter", () => {
 	});
 });
 
+test("past the budget, a replay keeps the images at the end of the document, not the last ones painted", async () => {
+	const term = await startProcessDriver({ env: { PI_FORCE_IMAGE_PROTOCOL: "kitty", PI_KITTY_PLACEHOLDERS: "0" } });
+	term.driver.images.setBudget(2);
+	const blobs = Array.from({ length: 6 }, (_, i) =>
+		registerBlob(Buffer.concat([PNG_BYTES, Buffer.from([1, i])]), "image/png"),
+	);
+	const surface = createSurface(() => ({
+		main: blobs.map((blob, i) => <image key={`p${i}`} blob={blob} w={100} h={200} alt={`pic${i}`} />),
+	}));
+	const backend = new TermBackend({
+		surface,
+		driver: term.driver,
+		theme: () => theme,
+		images: driverImages(term.driver.images, () => term.driver.capabilities),
+		frameInterval: 0,
+	});
+	try {
+		backend.start();
+		for (let i = 0; i < 20; i++) backend.renderNow();
+		term.output.length = 0;
+		backend.replayHistory();
+		for (let i = 0; i < 20; i++) backend.renderNow();
+		const replay = stripEscapes(term.output.join(""));
+		expect(replay).toContain("pic0");
+		expect(replay).not.toContain("pic4");
+		expect(replay).not.toContain("pic5");
+	} finally {
+		backend.stop();
+		surface.dispose();
+		await term.driver.stop();
+	}
+});
+
 test("the first Ghostty history write includes images from above the viewport (#20523)", async () => {
 	const term = await startProcessDriver({ env: { TERM_PROGRAM: "ghostty" } });
 	const tail = Array.from({ length: term.driver.rows + 1 }, (_, i) => `later row ${i}`);
