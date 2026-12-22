@@ -522,6 +522,33 @@ class Lab:
             time.sleep(2)
         tab.close()
 
+    def flipped(self):
+        """Heavy images while the tab is shown and hidden in quick succession: uploads cut off halfway."""
+        if not self.wanted("flipped"):
+            return
+        size = (800, 300)
+        rng = np.random.default_rng(self.run)
+        paths = []
+        for fmt in ("png", "webp-lossless", "gif", "webp-alpha"):
+            # Noise too faint for the color check, which no format compresses.
+            noise = rng.integers(-12, 13, (size[1], size[0], 3)) + np.array(PALETTE[fmt])
+            path = self.work / "flipped" / f"{fmt}.png"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(noise.clip(0, 255).astype(np.uint8)).save(path)
+            paths.append(path.relative_to(self.work).as_posix())
+        SCRIPTS["flipped"] = [*[[{"name": "read", "arguments": {"path": p, "i": "Reading"}}] for p in paths], "done-flipped"]
+        tab = Tab("lab-flipped", self.omp("--no-session", '"lab:flipped"'), self.work)
+        self.home_tab()
+        for wait in (1.5, 0.3, 0.2, 0.5, 0.1, 0.4, 0.2, 0.3):
+            time.sleep(wait)
+            tab.show()
+            time.sleep(wait / 2)
+            orca("switch", "--terminal", self.home)
+        tab.wait_for("done-flipped", 60)
+        self.judge("flipped while sending", "read", self.shoot(tab, "flipped", 6), ["gif", "webp-alpha"], size=size)
+        tab.close()
+        self.home_tab()
+
     def late(self):
         """An `<img>` that loads after a dozen older images were painted is still the newest one."""
         if not self.wanted("late"):
@@ -578,6 +605,8 @@ class Lab:
             "    auth: none\n    models:\n      - id: lab\n        name: Lab\n        input: [text, image]\n"
             "        contextWindow: 1000000\n        maxTokens: 8192\n"
         )
+        # No setup wizard, nor the notice of a newer version, which pushes a full screen's first image off it.
+        (profile / "config.yml").write_text("setupVersion: 1000\nstartup:\n  checkUpdate: false\n")
         server = ThreadingHTTPServer(("127.0.0.1", PORT), Model)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -592,6 +621,7 @@ class Lab:
                 self.edge()
                 self.counts()
                 self.tall()
+                self.flipped()
                 self.late()
                 self.missing()
                 mine = self.results[before:]
