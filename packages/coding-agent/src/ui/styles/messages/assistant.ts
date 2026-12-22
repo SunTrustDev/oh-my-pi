@@ -269,6 +269,12 @@ function paintAssistant(node: UiNode, cx: PaintContext): Block {
 			const figure = cx.paint(child, cx.width);
 			if (figure.rows.length > 0) {
 				if (rendered) rows.push("");
+				// Until it is drawn (or failed for good), its rows may still change: none from here on may retire.
+				const { blob } = propsOf<{ blob?: string }>(child);
+				const { error } = termOf<{ error?: string }>(child);
+				if (role === "omp.figure.code" || (!blob && !error) || cx.images?.pending?.()) {
+					deferredAt = Math.min(deferredAt, rows.length);
+				}
 				rows.push(...figure.rows);
 				rendered = true;
 				afterFigure = true;

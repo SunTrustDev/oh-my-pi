@@ -181,6 +181,23 @@ test("a finished assistant SVG fence draws inline on SIXEL, not as XML", async (
 	expect(view.paint()).toContain("viewBox");
 });
 
+test("a picture draws while its reply still streams, and only then may its rows retire", async () => {
+	const text = signal('Before\n\n<img src="data:image/png;ba');
+	const message = () => assistant([{ type: "text", text: text() }], 2);
+	const view = mountSixel(() => <AssistantMessageBlock model={{ message, transient: true, renderEmbeds: true }} />);
+	expect(view.paint()).not.toContain("<img");
+	text.set(`Before\n\n${img("dot")}\n\nAfter\n\nstill writ`);
+	const loading = view.frame();
+	expect(stripEscapes(loading.rows.join("\n"))).toMatch(/Before[\s\S]*dot[\s\S]*After/);
+	expect(stripEscapes(loading.rows.slice(0, loading.stable ?? 0).join("\n"))).not.toContain("dot");
+	await figureWorkSettled();
+	view.paint();
+	await view.images.whenEncoded();
+	const drawn = view.frame();
+	expect(drawn.rows.join("\n")).toMatch(/Before[\s\S]*\x1bP[\d;]*q[\s\S]*After[\s\S]*still writ/);
+	expect(drawn.rows.slice(0, drawn.stable ?? 0).join("\n")).toMatch(/\x1bP[\d;]*q/);
+});
+
 test("live speech and delegations read as differently colored italic text in both renderers", async () => {
 	await using ui = await nativeShell();
 	const message = signal(assistant([{ type: "text", text: "I’ll check." }], 10));

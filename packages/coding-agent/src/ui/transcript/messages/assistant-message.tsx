@@ -7,13 +7,13 @@
  * - A `label` heads the turn as a badge in its tone (`/live`'s spoken reply).
  * - Text is `md`; the block being written carries `stream: true` until the
  *   reply settles. Relative links are handed to native terminals resolved
- *   (once the block closes). A settled reply's ```svg fences become rasters
- *   in a terminal; a native terminal keeps them in its Markdown and draws
+ *   (once the block closes). ```svg fences become rasters in a terminal
+ *   as they close; a native terminal keeps them in its Markdown and draws
  *   them itself.
  * - A standalone `<img>` / `<iframe>` line leaves the Markdown as an embed:
- *   in a terminal once the reply settles, in a native terminal as soon as
- *   its tag closes (so a picture streams in at the size it keeps). There,
- *   consecutive pictures share a `col` (role `omp.embeds`) Tern lays out
+ *   as soon as its tag closes, so a picture streams in at the size it keeps
+ *   (a terminal drawing no images waits for the reply to settle). In a native
+ *   terminal, consecutive pictures share a `col` (role `omp.embeds`) Tern lays out
  *   side by side.
  * - A run of thinking items shares one collapsible `section`: "Thinking…" with a starburst,
  *   a ticking timer and tok/s while it streams, then "Thought for 12s"
@@ -584,22 +584,27 @@ export function AssistantMessageBlock(props: { model: AssistantMessageModel }): 
 					continue;
 				}
 				const candidate = mightHaveFigures(rendered, renderSvg, renderEmbeds);
-				// A terminal keeps a streaming reply one run: its figures would commit placeholders to scrollback.
-				if (!candidate || (live && !native)) {
+				// Text that a note replaces once the reply settles stays one run until then.
+				if (!candidate || (live && !native && !showFigureImages())) {
 					markdown(rendered, streaming, candidate);
 					continue;
 				}
 				const text = streaming && renderEmbeds ? holdPartialEmbed(rendered) : rendered;
 				const figures = figureSegments(text, { charts: false, showImages, renderSvg, renderEmbeds });
 				if (figures.every(figure => figure.kind === "md")) {
-					if (text.trim()) markdown(text, streaming);
+					if (text.trim()) markdown(text, streaming, live);
 					continue;
 				}
 				let pictures: string[] | undefined;
 				for (const [at, figure] of figures.entries()) {
 					const picture = native && figure.kind === "embed" && parseEmbed(figure.html)?.kind === "img";
 					if (!picture) pictures = undefined;
-					if (figure.kind === "md") markdown(figure.text, streaming && at === figures.length - 1);
+					if (figure.kind === "md")
+						markdown(
+							figure.text,
+							streaming && at === figures.length - 1,
+							live && mightHaveFigures(figure.text, renderSvg, renderEmbeds),
+						);
 					else if (figure.kind === "svg" && !showFigureImages())
 						markdown("SVG figure · `/copy` for source", false);
 					else if (picture) {
