@@ -95,6 +95,24 @@ describe("image painter", () => {
 		});
 	});
 
+	test("a caption fits the height the parent fixes", () => {
+		createRoot(dispose => {
+			const { seam } = store(
+				{},
+				{ placeholders: () => true, feed: { write() {}, replay() {}, schedule: () => () => {} } },
+			);
+			const env = staticEnvironment(theme, { images: seam });
+			const node = one(<image blob={BLOB} w={100} h={100} alt="shot.png" />);
+			// 100×100 px on 10×20 cells: 5 rows and the caption.
+			expect(paint(env, node, 40)).toHaveLength(6);
+			expect(stripEscapes(paint(env, node, 40).at(-1)!)).toContain("▣ Image");
+			expect(paint(env, node, 40, 5)).toHaveLength(5);
+			// No room for both: the image.
+			expect(paint(env, node, 40, 1)).toHaveLength(1);
+			dispose();
+		});
+	});
+
 	test("an unknown blob falls back to the label", () => {
 		createRoot(dispose => {
 			const env = staticEnvironment(theme, { images: store().seam });

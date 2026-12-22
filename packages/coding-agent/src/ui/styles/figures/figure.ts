@@ -95,7 +95,9 @@ function paintEmbed(node: UiNode, cx: PaintContext): Block {
 		return ` ${cx.theme.fg("dim", truncate(text, room))} ${uriLink(cx, cx.theme.fg("accent", VISIT), visit)}`;
 	};
 	if (cx.images && picture?.blob) {
-		const drawn = paintPicture(picture, figureRoom(cx, term.maxRows), cx.theme.fg("dim", `▣ ${label}`));
+		const name = cx.theme.fg("dim", `▣ ${label}`);
+		// A frame's own row below names it.
+		const drawn = paintPicture({ ...picture, name: visit ? undefined : name }, figureRoom(cx, term.maxRows), name);
 		const room = cx.height === undefined || drawn.rows.length < cx.height;
 		return visit && room ? { rows: [...drawn.rows, visitRow(`▣ ${label}`)] } : drawn;
 	}

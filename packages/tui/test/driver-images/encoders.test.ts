@@ -246,6 +246,9 @@ describe("anchored sequences", () => {
 it("finds the image of placeholder cells whatever their background color", () => {
 	const place = { id: 0x01_02_03, placement: 7, columns: 3, rows: 1 };
 	// Backgrounds whose channels read like SGR codes: reset, foreground, underline.
-	const rows = kittyPlaceholderRows(place, { colors: [0x00_26_3a, 0x26_02_ff, 0x3a_3b_27] });
+	const backgrounds = ["0;38;58", "38;2;255", "58;59;39"];
+	const rows = kittyPlaceholderRows(place).map(row =>
+		row.replaceAll("\u{10EEEE}", cell => `\x1b[48;2;${backgrounds.shift()}m${cell}`),
+	);
 	expect(kittyReferences(rows)).toEqual(new Map([[0x01_02_03, new Set([7])]]));
 });

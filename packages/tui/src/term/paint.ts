@@ -171,6 +171,8 @@ export interface PaintImages {
 	cell(): CellSize;
 	/** The image protocol's cell in pixels (what SIXEL rasters are encoded, cut and measured in). */
 	rasterCell(): CellSize;
+	/** Rows an image's caption takes under it, when asked for (reactive); absent: none. */
+	captionRows?(): number;
 	/** Whether an image's pixels are still being prepared (reactive): settled blocks stay out of history meanwhile. */
 	pending?(): boolean;
 }

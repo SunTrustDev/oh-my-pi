@@ -283,7 +283,7 @@ interface Placed {
  * an image is still being prepared.
  */
 export function driverImages(
-	images: Pick<TerminalImages, "rows" | "pending">,
+	images: Pick<TerminalImages, "rows" | "captionRows" | "pending">,
 	capabilities: () => TerminalCapabilities,
 ): PaintImages {
 	return {
@@ -293,6 +293,7 @@ export function driverImages(
 			return layoutCell(caps.cell ?? DEFAULT_CELL, caps.cellAspect);
 		},
 		rasterCell: () => capabilities().cell ?? DEFAULT_CELL,
+		captionRows: () => images.captionRows(),
 		pending: () => images.pending(),
 	};
 }

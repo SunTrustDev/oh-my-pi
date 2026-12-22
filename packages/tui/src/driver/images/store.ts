@@ -63,7 +63,6 @@ import {
 	kittyTransmitFile,
 	kittyVirtualPlace,
 } from "./kitty";
-import { cellColors, type Preview, type PreviewReader, readPreview } from "./preview";
 import { type SixelEncoder, sixelBackground } from "./sixel";
 
 /** Images drawn at once unless configured otherwise. */
@@ -96,6 +95,8 @@ export interface ImageRequest extends ImageBounds {
 	readonly cells?: boolean;
 	/** The top-level block the image is painted for: the budget ranks the image by its position. Undefined: on screen. */
 	readonly block?: object;
+	/** Add this row (styled) under the image, a link to its file when `opens` (see {@link TerminalImages.captionRows}). */
+	readonly caption?: (opens: boolean) => string;
 	/** The fallback label saying why the image is not drawn (styled, as wide as the caller has room for); default `fallback`. */
 	readonly because?: (why: string) => string;
 }
@@ -133,8 +134,6 @@ export interface TerminalImagesOptions {
 	};
 	/** Converts image bytes to PNG (base64) for kitty. Default: `Bun.Image`. */
 	readonly convertPng?: PngConverter;
-	/** Reads what the cells of fed images show where those are not drawn. Default: `Bun.Image`. */
-	readonly readPreview?: PreviewReader;
 	/**
 	 * Kitty may draw now; while false, kitty images keep their rows reserved
 	 * (Ghostty drops graphics commands sent right after it starts). Read reactively. Default: always.
@@ -171,11 +170,6 @@ interface KittyFile {
 	readonly size: number;
 }
 
-/** What the cells of a fed image show where it is not drawn (see `preview.ts`). */
-interface CellPreview extends Preview {
-	readonly link?: string;
-}
-
 /** Largest file Ghostty loads. */
 const KITTY_FILE_MAX_BYTES = 400 * 1024 * 1024;
 
@@ -203,12 +197,8 @@ interface Entry {
 	rank: number;
 	/** Fed images: placement ids of rows written to the screen or its history, by whether they were since it was last cleared. */
 	readonly shown: Map<number, boolean>;
-	/** Fed images: undefined while it is prepared. */
-	preview: Signal<CellPreview | undefined> | undefined;
-	/** Fed images: the background the preview is prepared over. */
-	previewed: number | undefined;
-	/** Fed images: what the terminal gets, when not `source` (see {@link Preview.blended}). */
-	blended: ImageSource | undefined;
+	/** Captioned images: the URL of the file to open (undefined while it is found or written, null when there is none). */
+	link: Signal<string | null | undefined> | undefined;
 	/** Fed images: it could not be converted or displayed. */
 	readonly failed: Signal<boolean>;
 	/** SIXEL encodes by `WxH@background`, oldest first. */
@@ -241,7 +231,6 @@ export class TerminalImages {
 	/** Deletes decided by settle/reset, per screen, written with that screen's next sequences. */
 	#queued: Record<Screen, string> = { main: "", alternate: "" };
 	readonly #convertPng: PngConverter;
-	readonly #readPreview: PreviewReader;
 	readonly #feed: ImageFeed | undefined;
 	readonly #feedTo: TerminalImagesOptions["feed"];
 	#cancelForget: (() => void) | undefined;
@@ -258,7 +247,6 @@ export class TerminalImages {
 		this.#placeholders = options.placeholders ?? (() => false);
 		this.#encodeSixel = options.encodeSixel ?? encodeSixelAsync;
 		this.#convertPng = options.convertPng ?? bunPng;
-		this.#readPreview = options.readPreview ?? readPreview;
 		this.#feedTo = options.feed;
 		if (options.feed) {
 			const { write, schedule } = options.feed;
@@ -295,6 +283,14 @@ export class TerminalImages {
 		if (budget === this.#budget) return;
 		this.#budget = budget;
 		this.#dirty = true;
+	}
+
+	/**
+	 * Rows a caption adds under an image (reactive): Orca also shows the pane in its phone app, which draws no
+	 * images and is never announced to us, so there the caption is all that tells of the image. 0 elsewhere.
+	 */
+	captionRows(): number {
+		return this.#feed && this.#capabilities().images === "kitty" && this.#placeholders() ? 1 : 0;
 	}
 
 	/**
@@ -335,8 +331,9 @@ export class TerminalImages {
 		const entry = this.#acquire(source, request.block);
 		const fallback = (why = "couldn't draw this image"): ImageRows => {
 			const text = request.because?.(why) ?? label;
+			const height = box.rows + (request.caption ? this.captionRows() : 0);
 			return {
-				rows: [text, ...Array.from({ length: box.rows - 1 }, () => RESERVED_ROW)],
+				rows: [text, ...Array.from({ length: height - 1 }, () => RESERVED_ROW)],
 				columns: visibleWidth(text),
 				state: "fallback",
 			};
@@ -350,15 +347,14 @@ export class TerminalImages {
 		}
 		if (this.#feed && placeholders) {
 			if (entry.failed()) return fallback();
-			const background = caps.background ? sixelBackground(caps) : undefined;
-			const preview = this.#preview(entry, background);
-			if (!preview) return { rows: reservedRows(box.rows), columns: box.columns, state: "pending" };
+			const link = request.caption ? this.#link(entry) : null;
+			if (link === undefined) return { rows: reservedRows(box.rows + 1), columns: box.columns, state: "pending" };
 			const place = { id: entry.id, placement: this.#slot(entry, box) + 1, columns: box.columns, rows: box.rows };
-			const cover = {
-				colors: preview.pixels && cellColors(preview.pixels, box.columns, box.rows, background),
-				link: preview.link,
-			};
-			return { rows: kittyPlaceholderRows(place, cover), columns: box.columns, state: "image" };
+			const rows = kittyPlaceholderRows(place, true);
+			if (!request.caption) return { rows, columns: box.columns, state: "image" };
+			const caption = request.caption(link !== null);
+			rows.push(link ? `\x1b]8;;${link}\x1b\\${caption}\x1b]8;;\x1b\\` : caption);
+			return { rows, columns: Math.max(box.columns, visibleWidth(caption)), state: "image" };
 		}
 		switch (protocol) {
 			case "kitty": {
@@ -543,7 +539,7 @@ export class TerminalImages {
 					const [columns, rows] = box.split("x").map(Number) as [number, number];
 					boxes.set(slot + 1, { columns, rows });
 				}
-				return { id: entry.id, source: entry.blended ?? entry.source, boxes };
+				return { id: entry.id, source: entry.source, boxes };
 			});
 	}
 
@@ -655,9 +651,7 @@ export class TerminalImages {
 				virtual: { main: new Set(), alternate: new Set() },
 				png: undefined,
 				file: undefined,
-				preview: undefined,
-				previewed: undefined,
-				blended: undefined,
+				link: undefined,
 				rank: 0,
 				shown: new Map(),
 				failed: signal(false),
@@ -670,8 +664,7 @@ export class TerminalImages {
 			entry.sixel.clear();
 			entry.png = undefined;
 			entry.file = undefined;
-			entry.preview = undefined;
-			entry.blended = undefined;
+			entry.link = undefined;
 		}
 		entry.source = source;
 		const { places } = entry;
@@ -795,45 +788,26 @@ export class TerminalImages {
 		return entry.file();
 	}
 
-	/** What `entry`'s cells show where it is not drawn: undefined while prepared (a painter reruns once it is). */
-	#preview(entry: Entry, background: number | undefined): CellPreview | undefined {
-		const known = entry.preview?.peek();
-		// The background only matters where it shows through: an opaque image has its pixels and is not blended.
-		if (!entry.preview || (entry.previewed !== background && (!known?.pixels || known.blended))) {
-			const result = signal<CellPreview | undefined>(undefined);
-			entry.preview = result;
-			entry.previewed = background;
-			this.#track(this.#prepare(entry, background, result));
+	/** The URL of a file holding `entry`'s image: undefined while it is found or written (a painter reruns once it is). */
+	#link(entry: Entry): string | null | undefined {
+		if (!entry.link) {
+			const files = this.#files ?? blobFiles();
+			if (!files) return null;
+			const result = signal<string | null | undefined>(undefined);
+			entry.link = result;
+			const { blob, data, mime } = entry.source;
+			const registered = blob ? getBlob(blob) : undefined;
+			const bytes = registered?.bytes ?? Buffer.from(data, "base64");
+			const finding = files.viewable(registered ? blob! : blobId(bytes), bytes, mime).then(
+				path => result.set(path === null ? null : pathToFileURL(path).href),
+				(error: unknown) => {
+					logger.warn("pi-tui: no file to open the image from", { key: entry.key, error: String(error) });
+					result.set(null);
+				},
+			);
+			this.#track(finding);
 		}
-		return entry.preview();
-	}
-
-	async #prepare(
-		entry: Entry,
-		background: number | undefined,
-		result: Signal<CellPreview | undefined>,
-	): Promise<void> {
-		const { source } = entry;
-		const missing = (error: unknown): undefined => {
-			logger.warn("pi-tui: incomplete image preview", { key: entry.key, error: String(error) });
-		};
-		const bytes = (source.blob ? getBlob(source.blob)?.bytes : undefined) ?? Buffer.from(source.data, "base64");
-		const preview: Preview = (await this.#readPreview(bytes, source, background).catch(missing)) ?? {};
-		const { blended } = preview;
-		// Whoever opens the file sees it as it was meant to be seen, too.
-		const file = blended ?? bytes;
-		const id = (!blended && source.blob) || blobId(file);
-		const path = await (this.#files ?? blobFiles())
-			?.viewable(id, file, blended ? "image/png" : source.mime)
-			.catch(missing);
-		if (entry.preview !== result) return;
-		entry.blended = blended && {
-			...source,
-			data: Buffer.from(blended).toBase64(),
-			blob: undefined,
-			mime: "image/png",
-		};
-		result.set({ ...preview, link: path ? pathToFileURL(path).href : undefined });
+		return entry.link();
 	}
 
 	/** The upload of `entry` (PNG `data`): its file when it still holds that PNG, else the data. */
