@@ -153,8 +153,8 @@ interface Entry {
 	/** Addition order: larger is newer. */
 	readonly seq: number;
 	source: ImageSource;
-	/** Painting computations currently showing this image. */
-	refs: number;
+	/** The painting computations currently showing this image, each with the block it paints for. */
+	readonly places: Set<{ readonly block: object | undefined }>;
 	/** Within the budget (drawn) or demoted to its fallback. */
 	readonly live: Signal<boolean>;
 	/** Kitty: the screens whose image store holds the data. */
@@ -190,6 +190,8 @@ export class TerminalImages {
 	#idNext = 0;
 	/** Reference counts changed since the last settle. */
 	#dirty = false;
+	/** The top-level block being painted: images painted meanwhile rank by its position (see {@link settle}). */
+	painting: object | undefined;
 	/** Deletes decided by settle/reset, per screen, written with that screen's next sequences. */
 	#queued: Record<Screen, string> = { main: "", alternate: "" };
 	readonly #convertPng: PngConverter;
@@ -310,13 +312,29 @@ export class TerminalImages {
 	 * Apply the budget to the images referenced now: the newest `budget`
 	 * are drawn, older ones fall back. Demoted kitty images are freed.
 	 * Returns true when an image changed state: paint again before writing.
+	 *
+	 * `position` places a block in the document, later ones being newer; it is undefined for blocks outside
+	 * it (dock, overlays), which are on screen. Paint order alone would not do: a replay paints the screen
+	 * first and the history above it after, whose images would then demote the ones on screen. Images of
+	 * one block, and all images without `position`, go by first paint.
 	 */
-	settle(): boolean {
+	settle(position?: (block: object) => number | undefined): boolean {
 		if (!this.#dirty) return false;
 		this.#dirty = false;
-		const referenced = [...this.#entries.values()].filter(entry => entry.refs > 0).sort((a, b) => b.seq - a.seq);
+		const referenced = [...this.#entries.values()].filter(entry => entry.places.size > 0);
 		// iTerm2 images are part of the text grid and leave with the scrollback: nothing to free, so never demote them.
 		const budget = this.#capabilities().images === "iterm" ? 0 : this.#budget;
+		if (budget > 0 && referenced.length > budget) {
+			const ranks = new Map<Entry, number>();
+			for (const entry of referenced) {
+				let rank = -1;
+				for (const { block } of entry.places) {
+					rank = Math.max(rank, (block && position?.(block)) ?? Number.MAX_SAFE_INTEGER);
+				}
+				ranks.set(entry, rank);
+			}
+			referenced.sort((a, b) => ranks.get(b)! - ranks.get(a)! || b.seq - a.seq);
+		}
 		let changed = false;
 		batch(() => {
 			for (let index = 0; index < referenced.length; index++) {
@@ -355,7 +373,7 @@ export class TerminalImages {
 			if (drawn.size > 0) {
 				for (const entry of ordered) {
 					const placements = drawn.get(entry.id);
-					if (!placements || entry.refs === 0 || !entry.live.peek()) continue;
+					if (!placements || entry.places.size === 0 || !entry.live.peek()) continue;
 					const data = this.#kittyData(entry, false);
 					if (!data) continue;
 					if (!entry.held.has(screen)) {
@@ -377,7 +395,7 @@ export class TerminalImages {
 			this.#queued[screen] = "";
 		}
 		for (const [key, entry] of this.#entries) {
-			if (entry.refs === 0 && entry.held.size === 0) this.#entries.delete(key);
+			if (entry.places.size === 0 && entry.held.size === 0) this.#entries.delete(key);
 		}
 		// A delete may name an id transmitted again here (same key, new pixels): keep it first.
 		return deletes ? { uploads: "", commands: deletes + uploads + commands } : { uploads, commands };
@@ -467,7 +485,7 @@ export class TerminalImages {
 				id: this.#allocateId(),
 				seq: ++this.#seq,
 				source,
-				refs: 0,
+				places: new Set(),
 				live: signal(true),
 				held: new Set(),
 				slots: new Map(),
@@ -485,11 +503,12 @@ export class TerminalImages {
 			entry.file = undefined;
 		}
 		entry.source = source;
-		entry.refs++;
+		const { places } = entry;
+		const place = { block: this.painting };
+		places.add(place);
 		this.#dirty = true;
-		const held = entry;
 		onCleanup(() => {
-			held.refs--;
+			places.delete(place);
 			this.#dirty = true;
 		});
 		return entry;
@@ -625,7 +644,7 @@ export class TerminalImages {
 		for (const entry of ordered) if (entry.held.size > 0) resident++;
 		for (const entry of ordered) {
 			if (resident <= this.#budget) break;
-			if (entry.held.size === 0 || (entry.refs > 0 && entry.live.peek())) continue;
+			if (entry.held.size === 0 || (entry.places.size > 0 && entry.live.peek())) continue;
 			this.#free(entry, multiplexer);
 			resident--;
 		}

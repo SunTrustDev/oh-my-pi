@@ -856,7 +856,12 @@ export class TermBackend {
 		this.#lastFrame = performance.now();
 		let plan = this.#composeWatched();
 		// An image budget change after painting means the rows it painted are stale.
-		for (let pass = 0; pass < 3 && this.#driver.images?.settle(); pass++) plan = this.#composeWatched();
+		let positions: Map<object, number> | undefined;
+		const position = (block: object): number | undefined => {
+			positions ??= new Map(untrack(() => this.#surface.main()).map((node, i) => [node, i]));
+			return positions.get(block);
+		};
+		for (let pass = 0; pass < 3 && this.#driver.images?.settle(position); pass++) plan = this.#composeWatched();
 		const written = this.#driver.present(plan);
 		// A frame whose history the driver did not write was not drawn inline either: the screen is as it was.
 		if (!plan.history || written === plan.history.id) this.#pin = this.#nextPin;
@@ -936,7 +941,14 @@ export class TermBackend {
 	};
 
 	#paint(node: UiNode, width: number, height?: number): Block {
-		return paintNode(this.#env, node, width, height);
+		const images = this.#driver.images;
+		if (!images) return paintNode(this.#env, node, width, height);
+		images.painting = node;
+		try {
+			return paintNode(this.#env, node, width, height);
+		} finally {
+			images.painting = undefined;
+		}
 	}
 
 	/**
