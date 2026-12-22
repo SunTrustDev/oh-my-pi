@@ -34,6 +34,8 @@ const COARSE_STEPS = [16, 32, 48, 72, 108, 160, 240];
 export const FEED_IMAGES = 240;
 /** Small images go together up to about this many bytes. */
 const BATCH_BYTES = 64 * 1024;
+/** An image rejected this many times is taken for one the terminal cannot show, not one that arrived damaged. */
+const REJECTIONS = 3;
 /** How often to ask again while unanswered, which bounds how late a pane's return is noticed. */
 const REPEAT_MS = 400;
 /** Changes within this window are sent together (a replay shows its images in several writes). */
@@ -74,6 +76,8 @@ interface Delivery {
 	readonly last: number;
 	readonly images: readonly FedImage[];
 	begun: boolean;
+	/** The terminal could not show an image of it, perhaps as part of it was lost. */
+	rejected: boolean;
 	readonly settle: (arrived: boolean) => void;
 }
 
@@ -81,6 +85,8 @@ export class ImageFeed {
 	readonly #options: ImageFeedOptions;
 	readonly #held = new Map<number, Held>();
 	readonly #failed = new Set<string>();
+	/** Rejections so far, by image. */
+	readonly #rejections = new Map<string, number>();
 	#asked = 0;
 	#delivery: Delivery | undefined;
 	#cancelRepeat: (() => void) | undefined;
@@ -110,7 +116,13 @@ export class ImageFeed {
 		if (id < KITTY_QUERY_ID_BASE) {
 			if (ok) return;
 			const image = delivery?.images.find(sent => sent.id === id);
-			if (image) this.#fail(image, "rejected by the terminal");
+			if (delivery && image) {
+				delivery.rejected = true;
+				const { key } = image.source;
+				const rejections = (this.#rejections.get(key) ?? 0) + 1;
+				this.#rejections.set(key, rejections);
+				if (rejections >= REJECTIONS) this.#fail(image, "rejected by the terminal");
+			}
 			// One it held is gone: send it again.
 			else if (this.#held.delete(id)) this.changed();
 			return;
@@ -118,7 +130,7 @@ export class ImageFeed {
 		const n = id - KITTY_QUERY_ID_BASE;
 		if (!delivery) return;
 		if (n === delivery.first) delivery.begun = true;
-		else if (n >= delivery.last) this.#settle(n === delivery.last && delivery.begun);
+		else if (n >= delivery.last) this.#settle(n === delivery.last && delivery.begun && !delivery.rejected);
 	}
 
 	/** The alternate screen was entered or left; placements made on it leave with it. */
@@ -164,6 +176,7 @@ export class ImageFeed {
 				let data = batch.data;
 				while (!(await this.#deliver(data, batch.images))) {
 					if (this.#stopped) return;
+					if (batch.images.some(image => this.#failed.has(image.source.key))) break;
 					data = batch.images.map(image => kittyDelete(image.id)).join("") + batch.data;
 				}
 				batch.arrived();
@@ -178,7 +191,7 @@ export class ImageFeed {
 		const { promise, resolve } = Promise.withResolvers<boolean>();
 		const first = ++this.#asked;
 		const last = ++this.#asked;
-		this.#delivery = { first, last, images, begun: false, settle: resolve };
+		this.#delivery = { first, last, images, begun: false, rejected: false, settle: resolve };
 		this.#repeat();
 		this.#options.write(kittyQuery(first) + data + kittyQuery(last));
 		return promise;
