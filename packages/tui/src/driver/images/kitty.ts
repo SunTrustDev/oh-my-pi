@@ -21,7 +21,6 @@
  */
 import type { TerminalCapabilities } from "../contract";
 import { PLACEHOLDER_DIACRITICS } from "./diacritics";
-import { NO_COLOR } from "./preview";
 import { insideMultiplexer, insideOrcaKitty } from "../mux/detect";
 import { wrapPassthrough } from "../mux/tmux";
 
@@ -215,54 +214,27 @@ function rgb(value: number): [number, number, number] {
 	return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
 }
 
-/** What placeholder cells show where the terminal does not draw the image over them (see `preview.ts`). */
-export interface PlaceholderCover {
-	/** Background of each cell, row by row; absent: none. */
-	readonly colors?: ArrayLike<number>;
-	/** What the cells link to. */
-	readonly link?: string;
-}
-
-/** Colors no farther apart than this, per channel, are written as one: a color costs more than its cell. */
-const SAME_COLOR = 10;
-
-function sameColor(a: number, b: number): boolean {
-	if (a === b) return true;
-	if (a === NO_COLOR || b === NO_COLOR) return false;
-	const [ar, ag, ab] = rgb(a);
-	const [br, bg, bb] = rgb(b);
-	return Math.abs(ar - br) <= SAME_COLOR && Math.abs(ag - bg) <= SAME_COLOR && Math.abs(ab - bb) <= SAME_COLOR;
-}
-
 /**
  * The placeholder grid of a virtual placement: one row per image row, each
  * exactly `columns` cells wide. Image id in the foreground color, placement
  * id in the underline color, both reset at the end of the row; every cell
  * carries its row and column diacritics so any slice of a row still
  * resolves. Ids must be at most {@link KITTY_MAX_ID}; the grid must fit
- * ({@link kittyPlaceholdersFit}). With `cover`, the cells are concealed and show that instead.
+ * ({@link kittyPlaceholdersFit}). `concealed` cells print nothing where the terminal draws no images.
  */
-export function kittyPlaceholderRows(place: KittyPlacement, cover?: PlaceholderCover): string[] {
+export function kittyPlaceholderRows(place: KittyPlacement, concealed = false): string[] {
 	const [ir, ig, ib] = rgb(place.id);
-	const link = cover?.link;
-	let style = `${link ? `\x1b]8;;${link}\x1b\\` : ""}${cover ? "\x1b[8m" : ""}\x1b[38;2;${ir};${ig};${ib}m`;
+	let style = `${concealed ? "\x1b[8m" : ""}\x1b[38;2;${ir};${ig};${ib}m`;
 	if (place.placement !== undefined) {
 		const [pr, pg, pb] = rgb(place.placement);
 		style += `\x1b[58:2::${pr}:${pg}:${pb}m`;
 	}
-	const end = `${cover ? "\x1b[28;39;49;59m" : "\x1b[39;59m"}${link ? "\x1b]8;;\x1b\\" : ""}`;
-	const colors = cover?.colors;
+	const end = concealed ? "\x1b[28;39;59m" : "\x1b[39;59m";
 	const out: string[] = [];
 	for (let row = 0; row < place.rows; row++) {
 		const rowMark = String.fromCodePoint(PLACEHOLDER_DIACRITICS[row]!);
 		let cells = "";
-		let background = NO_COLOR;
 		for (let col = 0; col < place.columns; col++) {
-			const color = colors ? colors[row * place.columns + col]! : NO_COLOR;
-			if (!sameColor(color, background)) {
-				background = color;
-				cells += color === NO_COLOR ? "\x1b[49m" : `\x1b[48;2;${rgb(color).join(";")}m`;
-			}
 			cells += KITTY_PLACEHOLDER + rowMark + String.fromCodePoint(PLACEHOLDER_DIACRITICS[col]!);
 		}
 		out.push(`${style}${cells}${end}`);

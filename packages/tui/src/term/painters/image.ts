@@ -51,6 +51,8 @@ export interface Picture {
 	readonly w?: number;
 	readonly h?: number;
 	readonly max?: TspImageProps["max"];
+	/** What its caption calls it (styled), where one is shown. */
+	readonly name?: string;
 	/** Terminal-specific bounds used when the wire node leaves them unset. */
 	readonly term?: { readonly max?: TspImageProps["max"] };
 }
@@ -67,15 +69,25 @@ export function pictureRows(
 	cx: PaintContext,
 	options: { readonly label: string; readonly cells?: boolean },
 ): ImageRows | undefined {
+	const { name } = picture;
 	const because = (why: string): string => truncate(`${options.label}${cx.theme.fg("dim", ` · ${why}`)}`, cx.width);
+	const caption = (opens: boolean): string =>
+		truncate(
+			name
+				? `${name}${opens ? cx.theme.fg("dim", " · open") : ""}`
+				: cx.theme.fg("dim", opens ? "▣ Open image" : "▣ Image"),
+			cx.width,
+		);
 	const entry = picture.blob ? getBlob(picture.blob) : undefined;
 	if (!cx.images || !entry || !picture.blob || !picture.w || !picture.h) return undefined;
 	const cell = cx.images.cell();
 	const max = picture.max ?? picture.term?.max;
 	const maxColumns = Math.max(1, Math.min(cx.width, extentCells(max?.w, cx.width) ?? cx.width));
+	const height = cx.height ?? Number.POSITIVE_INFINITY;
+	const captionRows = options.cells || height < 2 ? 0 : (cx.images.captionRows?.() ?? 0);
 	const maxRows = Math.max(
 		1,
-		Math.min(cx.height ?? Number.POSITIVE_INFINITY, extentCells(max?.h, cx.height) ?? Number.POSITIVE_INFINITY),
+		Math.min(height - captionRows, extentCells(max?.h, cx.height) ?? Number.POSITIVE_INFINITY),
 	);
 	// Natural size when it fits; else the caps (the store scales to fit both, either way).
 	const fits = Math.ceil(picture.w / cell.w) <= maxColumns && Math.ceil(picture.h / cell.h) <= maxRows;
@@ -93,7 +105,7 @@ export function pictureRows(
 			fallback: truncate(options.label, cx.width),
 			because,
 			block: cx.root,
-
+			...(captionRows > 0 ? { caption } : {}),
 			...(options.cells ? { cells: true } : {}),
 		},
 	);

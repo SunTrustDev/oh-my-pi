@@ -8,8 +8,6 @@ import {
 	TerminalImages,
 	type TerminalImagesOptions,
 } from "@oh-my-pi/pi-tui/driver/images/store";
-import { readPreview } from "@oh-my-pi/pi-tui/driver/images/preview";
-import { readRgba } from "@oh-my-pi/pi-utils/rgba";
 import { FakeClock } from "../driver-io/fake-clock";
 import { terminalCapabilities } from "../helpers/Utui1";
 
@@ -91,7 +89,6 @@ function orca(options: Partial<TerminalImagesOptions> = {}) {
 			sizes.set(png, pixels);
 			return png;
 		},
-		readPreview: async () => ({ pixels: { width: 1, height: 1, pixels: new Uint8Array(4).fill(255) } }),
 		feed: {
 			write: receive,
 			replay: () => void pane.replays++,
@@ -327,100 +324,56 @@ it("draws the first frame of an animated WebP", async () => {
 	images.stopFeed();
 });
 
-/** The cells of `row` as a viewer that knows nothing of images shows them. */
-function printed(row: string): { concealed: boolean; background: string | undefined; link: string | undefined }[] {
-	const cells: { concealed: boolean; background: string | undefined; link: string | undefined }[] = [];
-	let concealed = false;
-	let background: string | undefined;
-	let link: string | undefined;
-	for (const [, sgr, uri, cell] of row.matchAll(/\x1b\[([\d;:]*)m|\x1b\]8;;([^\x1b]*)\x1b\\|(\u{10EEEE})/gu)) {
-		if (cell) cells.push({ concealed, background, link });
-		else if (uri !== undefined) link = uri || undefined;
-		else {
-			background =
-				/(?:^|;)48;2;(\d+;\d+;\d+)/.exec(sgr!)?.[1] ?? (/(?:^|;)49(?:;|$)/.test(sgr!) ? undefined : background);
-			if (/(?:^|;)8(?:;|$)/.test(sgr!)) concealed = true;
-			if (/(?:^|;)28(?:;|$)/.test(sgr!)) concealed = false;
-		}
-	}
-	return cells;
-}
-
-it("shows a viewer without images their colors and a link to the file, never the placeholder glyphs", async () => {
-	// 40x40: the left half red; of the right half, the top half-transparent white, the bottom all transparent.
-	const data =
-		"iVBORw0KGgoAAAANSUhEUgAAACgAAAAoCAYAAACM/rhtAAAATklEQVR42u3XsQ2AQAwEwTNN8e3RHV35W0B6BwSzBVgjXeR6k85gd/czee/KzwMEBAQEBAQEBAQEPKmmf5KVlIkBAQEBAQEBAQEBAT+2ARf1BswRSVUsAAAAAElFTkSuQmCC";
-	const files = new Map<string, Uint8Array>();
+it("leaves a viewer without images nothing but a caption that opens the file", async () => {
 	const { pane, images, pass, draw, complete, blocks } = orca({
-		capabilities: () =>
-			terminalCapabilities({ images: "kitty", cell: { w: 10, h: 10 }, background: { r: 0, g: 0, b: 101 } }),
-		readPreview,
-		convertPng: async bytes => Buffer.from(bytes).toBase64(),
-		files: {
-			file: async () => null,
-			viewable: async (id, bytes, mime) => {
-				const path = `/blobs/${id.slice(0, 4)} a.${mime.slice(6)}`;
-				files.set(path, bytes);
-				return path;
-			},
-		},
+		files: { file: async () => null, viewable: async (_id, _bytes, mime) => `/blobs/a b.${mime.slice(6)}` },
 	});
-	const source: ImageSource = { key: "a", data, mime: "image/png", widthPx: 40, heightPx: 40 };
-	blocks.push({
-		block: {},
-		rows: createRoot(() => computed(() => images.rows(source, { ...REQUEST, maxColumns: 2 }))),
-	});
+	const source: ImageSource = {
+		key: "a",
+		data: Buffer.from("a").toBase64(),
+		mime: "image/webp",
+		widthPx: 100,
+		heightPx: 100,
+	};
+	const captioned = createRoot(() =>
+		computed(() => images.rows(source, { ...REQUEST, caption: opens => (opens ? "open image" : "image") })),
+	);
+	blocks.push({ block: {}, rows: captioned });
+	const pending = captioned();
+	expect(pending.state).toBe("pending");
 	const rows = await draw();
-	const [top, bottom] = rows[0]!.rows.map(printed);
-	expect(top!.map(({ background }) => background)).toEqual(["200;0;0", "128;128;178"]);
-	// Nothing of it there: the viewer's own background.
-	expect(bottom!.map(({ background }) => background)).toEqual(["200;0;0", undefined]);
-	const [[path, file]] = [...files] as [[string, Uint8Array]];
-	for (const cell of [...top!, ...bottom!]) {
-		expect(cell.concealed).toBe(true);
-		expect(fileURLToPath(cell.link!).replaceAll("\\", "/")).toEndWith(path);
+	const shown = rows[0]!.rows;
+	// Nothing below moves once the file is found.
+	expect(shown).toHaveLength(pending.rows.length);
+	const cells = shown.slice(0, -1);
+	expect(cells).toHaveLength(2);
+	for (const row of cells) {
+		// Concealed from the first cell to the last, and nothing else for a viewer to print or underline.
+		expect(row).toMatch(/^\x1b\[8m[^\u{10EEEE}]*\u{10EEEE}.*\x1b\[28;[\d;]*m$/u);
+		expect(row).not.toContain("\x1b]8;");
+		expect(row).not.toContain("48;2");
 	}
-	// What the terminal draws over the cells hides them.
-	const drawn = (await readRgba(new Bun.Image(file)))!.pixels;
-	expect(drawn.every((byte, at) => at % 4 !== 3 || byte === 255)).toBe(true);
+	const [, link, text] = /^\x1b\]8;;([^\x1b]+)\x1b\\(.*)\x1b\]8;;\x1b\\$/.exec(shown.at(-1)!)!;
+	expect(fileURLToPath(link!).replaceAll("\\", "/")).toEndWith("/blobs/a b.webp");
+	expect(text).toBe("open image");
 	await pass(500);
 	expect(complete(rows)).toBe(true);
 	expect(pane.uploads).toHaveLength(1);
 });
 
-it("still draws an image whose colors cannot be read", async () => {
-	const { pass, add, draw, complete } = orca({ readPreview: () => Promise.reject(new Error("damaged")) });
-	add("a");
+it("still draws and names an image that no file can be had for", async () => {
+	const { images, pass, draw, complete, blocks } = orca({
+		files: { file: async () => null, viewable: () => Promise.reject(new Error("disk full")) },
+	});
+	const source: ImageSource = { key: "a", data: "YQ==", mime: "image/webp", widthPx: 100, heightPx: 100 };
+	blocks.push({
+		block: {},
+		rows: createRoot(() =>
+			computed(() => images.rows(source, { ...REQUEST, caption: opens => (opens ? "open image" : "image") })),
+		),
+	});
 	const rows = await draw();
-	expect(printed(rows[0]!.rows[0]!)).toEqual([
-		{ concealed: true, background: undefined, link: undefined },
-		{ concealed: true, background: undefined, link: undefined },
-	]);
+	expect(rows[0]!.rows.at(-1)).toBe("image");
 	await pass(500);
 	expect(complete(rows)).toBe(true);
-});
-
-it("blends an image again when the background it lets through changes, and only then", async () => {
-	const seen: string[] = [];
-	const background = signal<{ r: number; g: number; b: number } | null>(null);
-	const { add, draw, pass } = orca({
-		capabilities: () => terminalCapabilities({ images: "kitty", cell: { w: 10, h: 10 }, background: background() }),
-		readPreview: async (bytes, _size, over) => {
-			const name = Buffer.from(bytes).toString();
-			seen.push(`${name} ${over}`);
-			const pixels = { width: 1, height: 1, pixels: new Uint8Array(4).fill(255) };
-			if (name === "solid") return { pixels };
-			return over === undefined ? {} : { pixels, blended: Buffer.from(`glass over ${over}`) };
-		},
-	});
-	add("glass");
-	add("solid");
-	await draw();
-	await pass(500);
-	for (const b of [0, 9]) {
-		background.set({ r: 0, g: 0, b });
-		await draw();
-		await pass(500);
-	}
-	expect(seen).toEqual(["glass undefined", "solid undefined", "glass 0", "glass 9"]);
 });
