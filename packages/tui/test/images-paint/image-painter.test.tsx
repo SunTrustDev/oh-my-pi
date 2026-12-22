@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { createRoot, createSurface, isUiNode, type JSXNode, settle, signal, type UiNode } from "@oh-my-pi/pi-tui";
 import type { TerminalCapabilities } from "@oh-my-pi/pi-tui/driver/contract";
-import { RESERVED_ROW } from "@oh-my-pi/pi-tui/driver/images/anchor";
+import { RESERVED_ROW, reservedRows } from "@oh-my-pi/pi-tui/driver/images/anchor";
 import { kittyPlacementRows, kittyTransmit } from "@oh-my-pi/pi-tui/driver/images/kitty";
 import { TerminalImages, type TerminalImagesOptions } from "@oh-my-pi/pi-tui/driver/images/store";
 import { registerBlob } from "@oh-my-pi/pi-tui/native/blobs";
@@ -258,6 +258,43 @@ test("a settled block waits for its kitty PNG conversion before going to in-plac
 		expect(bytes).toContain("later row 0");
 		expect(bytes).toMatch(/\x1b_Ga=p,U=1,/);
 		expect(bytes).toContain(String.fromCodePoint(0x10eeee));
+	} finally {
+		backend.stop();
+		surface.dispose();
+		await term.driver.stop();
+	}
+});
+
+test("the images of a long transcript are prepared together, not each once those above it are in history", async () => {
+	const term = await startProcessDriver();
+	const asked = new Set<string>();
+	const surface = createSurface(() => ({
+		main: Array.from({ length: 40 }, (_, i) => (
+			<image
+				key={`p${i}`}
+				blob={registerBlob(Buffer.concat([PNG_BYTES, Buffer.from([3, i])]), "image/png")}
+				w={100}
+				h={100}
+				alt=""
+			/>
+		)),
+	}));
+	const backend = new TermBackend({
+		surface,
+		driver: term.driver,
+		theme: () => theme,
+		images: {
+			...store().seam,
+			rows: source => {
+				asked.add(source.key);
+				return { rows: reservedRows(5), columns: 10, state: "pending" };
+			},
+			pending: () => true,
+		},
+	});
+	try {
+		backend.start();
+		expect(asked.size).toBe(40);
 	} finally {
 		backend.stop();
 		surface.dispose();

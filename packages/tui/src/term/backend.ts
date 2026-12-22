@@ -1341,7 +1341,10 @@ export class TermBackend {
 		const final = (i: number): boolean => {
 			if (!isSettled(main[first + i]!)) return false;
 			blockAt(i);
-			return !this.#options.images?.pending?.();
+			if (!this.#options.images?.pending?.()) return true;
+			// Have the images of the blocks next in line prepared meanwhile, not each once its turn comes.
+			for (let next = i + 1; next < boundary; next++) blockAt(next);
+			return false;
 		};
 		if (pending) {
 			history = pending.history;
