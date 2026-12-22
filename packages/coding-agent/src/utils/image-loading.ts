@@ -12,6 +12,7 @@ import type { Context, ImageContent, Message, Model, ProviderPayload, TextConten
 import { rasterizeSvg } from "@oh-my-pi/pi-natives";
 import { $which, isRecord, logger, readImageMetadata } from "@oh-my-pi/pi-utils";
 import { LRUCache } from "@oh-my-pi/pi-utils/lru";
+import { stillFromAnimatedWebp } from "@oh-my-pi/pi-utils/webp-still";
 import { noteBlobSourceFile } from "../session/blob-store";
 import { resolveReadPath } from "../tools/path-utils";
 import { formatDimensionNote, type ImageResizeOptions, resizeImage } from "./image-resize";
@@ -195,6 +196,17 @@ async function loadInMemoryImageInput(options: LoadInMemoryImageInputOptions): P
 	const inputBytes = Buffer.byteLength(options.image.data, "base64");
 	if (inputBytes > options.maxBytes) {
 		throw new ImageInputTooLargeError(inputBytes, options.maxBytes);
+	}
+	const still = isWebPImage(options.image)
+		? stillFromAnimatedWebp(options.bytes ?? Buffer.from(options.image.data, "base64"))
+		: undefined;
+	if (still) {
+		return loadInMemoryImageInput({
+			...options,
+			image: { ...options.image, data: still.toBase64() },
+			bytes: still,
+			textNotePrefix: `${options.textNotePrefix} (first frame of an animation)`,
+		});
 	}
 
 	// Decode before anything else: a payload that cannot be decoded is rejected

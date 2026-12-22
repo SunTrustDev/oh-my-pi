@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { InvalidImageDataError } from "@oh-my-pi/pi-coding-agent/utils/image-input";
 import { readImageMetadata, TempDir } from "@oh-my-pi/pi-utils";
 import { loadImageAttachmentInput, loadImageInput } from "../src/utils/image-loading";
+import { readRgba } from "../src/utils/image-resize";
 
 const GRAY_1X1_PNG = Buffer.from(
 	"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M8AAAMBAQDJ/pLvAAAAAElFTkSuQmCC",
@@ -46,6 +47,29 @@ describe("readImageMetadata", () => {
 });
 
 describe("loadImageInput", () => {
+	it.each([
+		[
+			"lossless",
+			"UklGRoQAAABXRUJQVlA4WAoAAAACAAAABwAABQAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAAAAAcAAAUAAGQAAAJWUDhMEQAAAC8HQAEAB1CZwte8/4GI6H8AAEFOTUYmAAAAAAAAAAAABwAABQAAZAAAAFZQOEwOAAAALwdAAQAHEBH9D0RE/wM=",
+		],
+		[
+			"lossy",
+			"UklGRq4AAABXRUJQVlA4WAoAAAACAAAABwAABQAAQU5JTQYAAAAAAAAAAABBTk1GSgAAAAAAAAAAAAcAAAUAAGQAAAJWUDggMgAAADABAJ0BKggABgABQCYloAADcAD+lxf//UGf/6tD//lofsKf//dk//+2T//7ZP/cIAAAQU5NRjAAAAAAAAAAAAAHAAAFAABkAAAAVlA4IBgAAAA0AQCdASoIAAYAAAAmJaQAA3AA/v02aAA=",
+		],
+	])("reads the first frame of an animated %s WebP", async (_name, base64) => {
+		const file = await fixture("animated.webp", Buffer.from(base64, "base64"));
+		const loaded = await loadImageInput({ ...file, autoResize: false });
+		expect(loaded?.textNote).toContain("first frame of an animation");
+		// The first frame is magenta, the second black.
+		const image = new Bun.Image(Buffer.from(loaded!.data, "base64"));
+		expect(await image.metadata()).toMatchObject({ width: 8, height: 6 });
+		const pixel = await readRgba(image);
+		const [r, g, b] = pixel!.pixels;
+		expect(r).toBeGreaterThan(200);
+		expect(g).toBeLessThan(90);
+		expect(b).toBeGreaterThan(200);
+	});
+
 	it.each([
 		[
 			"a PNG whose compressed stream is missing bytes",
