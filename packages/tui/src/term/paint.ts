@@ -123,6 +123,8 @@ export interface PaintContext {
 	readonly height: number | undefined;
 	/** The active theme (reading it subscribes to theme changes). */
 	readonly theme: Theme;
+	/** The top-level node this paint belongs to (the node itself when it is one). */
+	readonly root: UiNode;
 	/** Paint `node` at a size, cached; the child's reads are its own. */
 	paint(node: UiNode, width: number, height?: number): Block;
 	/**
@@ -281,9 +283,16 @@ const MAX_SIZES_PER_NODE = 4;
 
 /**
  * Paint `node` at a size in `env`, through its per-size cache. Painting a
- * node whose kind has no painter throws: every kind must be covered.
+ * node whose kind has no painter throws: every kind must be covered. `root` is
+ * the top-level node it is painted within.
  */
-export function paintNode(env: PaintEnvironment, node: UiNode, width: number, height?: number): Block {
+export function paintNode(
+	env: PaintEnvironment,
+	node: UiNode,
+	width: number,
+	height?: number,
+	root: UiNode = node,
+): Block {
 	const size = `${width}x${height ?? ""}`;
 	const holder = node as CachedNode;
 	let cache = holder[kCache];
@@ -303,7 +312,7 @@ export function paintNode(env: PaintEnvironment, node: UiNode, width: number, he
 				cache.entries.delete(oldest);
 			}
 		}
-		const cx = createContext(env, width, height);
+		const cx = createContext(env, width, height, root);
 		// Detached from whatever paint is running: the entry lives until the node retires or is evicted.
 		entry = createRoot(dispose => ({
 			block: computed(
@@ -330,14 +339,15 @@ export function releasePaintCache(node: UiNode): void {
 	cache.entries.clear();
 }
 
-function createContext(env: PaintEnvironment, width: number, height: number | undefined): PaintContext {
+function createContext(env: PaintEnvironment, width: number, height: number | undefined, root: UiNode): PaintContext {
 	return {
+		root,
 		width,
 		height,
 		get theme() {
 			return env.theme();
 		},
-		paint: (child, childWidth, childHeight) => paintNode(env, child, childWidth, childHeight),
+		paint: (child, childWidth, childHeight) => paintNode(env, child, childWidth, childHeight, root),
 		now: smooth => env.clock(smooth),
 		focused: node => env.focus() === node,
 		hovered: node => {

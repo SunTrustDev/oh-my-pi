@@ -39,6 +39,8 @@
 import * as fs from "node:fs";
 import { encodeSixelAsync } from "@oh-my-pi/pi-natives";
 import { logger } from "@oh-my-pi/pi-utils";
+import { FEED_IMAGES, type FedImage, ImageFeed } from "./feed";
+import { stillFromAnimatedWebp } from "@oh-my-pi/pi-utils/webp-still";
 import type { TerminalCapabilities } from "../contract";
 import type { ImageSequences, Screen } from "../output/writer";
 import { type BlobFiles, blobFiles, blobId, getBlob } from "../../native/blobs";
@@ -48,6 +50,7 @@ import { anchoredRows, RESERVED_ROW, reservedRows } from "./anchor";
 import { DEFAULT_CELL, fitImage, type ImageBounds, type ImageBox, layoutCell } from "./fit";
 import { itermImage } from "./iterm";
 import {
+	KITTY_PLACEHOLDER_MAX_CELLS,
 	KITTY_MAX_ID,
 	kittyDelete,
 	kittyDeleteAll,
@@ -89,6 +92,10 @@ export interface ImageRequest extends ImageBounds {
 	 * one-row fallback, and the image is neither held nor transmitted.
 	 */
 	readonly cells?: boolean;
+	/** The top-level block the image is painted for: the budget ranks the image by its position. Undefined: on screen. */
+	readonly block?: object;
+	/** The fallback label saying why the image is not drawn (styled, as wide as the caller has room for); default `fallback`. */
+	readonly because?: (why: string) => string;
 }
 
 /** What the rows show. */
@@ -112,6 +119,16 @@ export interface TerminalImagesOptions {
 	readonly budget?: number;
 	/** SIXEL encoder. Default: `@oh-my-pi/pi-natives` off-thread encoder. */
 	readonly encodeSixel?: SixelEncoder;
+	/**
+	 * Send kitty images apart from the rows showing them (see `feed.ts`), for Orca. Needs `placeholders`.
+	 * The budget is then how many are sharp; every image is drawn, up to {@link FEED_IMAGES}.
+	 */
+	readonly feed?: {
+		readonly write: (data: string) => void;
+		/** Write history anew: rows in it changed. */
+		readonly replay: () => void;
+		readonly schedule: (ms: number, run: () => void) => () => void;
+	};
 	/** Converts image bytes to PNG (base64) for kitty. Default: `Bun.Image`. */
 	readonly convertPng?: PngConverter;
 	/**
@@ -130,10 +147,16 @@ export interface TerminalImagesOptions {
 	readonly screenRows?: Accessor<number>;
 }
 
-/** Converts image bytes (any format the runtime decodes) to base64 PNG. */
-export type PngConverter = (bytes: Uint8Array) => Promise<string>;
+/** Converts image bytes (any format the runtime decodes) to base64 PNG, scaled to `size` when given. */
+export type PngConverter = (
+	bytes: Uint8Array,
+	size?: { readonly width: number; readonly height: number },
+) => Promise<string>;
 
-const bunPng: PngConverter = bytes => new Bun.Image(bytes).png().toBase64();
+const bunPng: PngConverter = (bytes, size) => {
+	const image = new Bun.Image(stillFromAnimatedWebp(bytes) ?? bytes);
+	return (size ? image.resize(size.width, size.height) : image).png().toBase64();
+};
 
 /** A SIXEL encode: undefined while running, null when it failed. */
 type SixelResult = Signal<string | null | undefined>;
@@ -167,10 +190,20 @@ interface Entry {
 	png: Signal<string | null | undefined> | undefined;
 	/** Kitty: the file holding the PNG (undefined while it is found or written, null when there is none). */
 	file: Signal<KittyFile | null | undefined> | undefined;
+	/** Fed images: where the block it was last painted for is (see {@link TerminalImages.settle}). */
+	rank: number;
+	/** Fed images: placement ids of rows written to the screen or its history, by whether they were since it was last cleared. */
+	readonly shown: Map<number, boolean>;
+	/** Fed images: it could not be converted or displayed. */
+	readonly failed: Signal<boolean>;
 	/** SIXEL encodes by `WxH@background`, oldest first. */
 	readonly sixel: Map<string, SixelResult>;
 }
 
+/** Fed images past {@link FEED_IMAGES} are demoted this many at a time. */
+const DEMOTE_STEP = 40;
+/** A cleared history is written again within this. */
+const REDRAW_MS = 1000;
 /** Placement ids one slot spans (one per image row in direct mode). */
 const SLOT_SPAN = 4096;
 /** SIXEL encodes kept per image (sizes × backgrounds). */
@@ -190,11 +223,12 @@ export class TerminalImages {
 	#idNext = 0;
 	/** Reference counts changed since the last settle. */
 	#dirty = false;
-	/** The top-level block being painted: images painted meanwhile rank by its position (see {@link settle}). */
-	painting: object | undefined;
 	/** Deletes decided by settle/reset, per screen, written with that screen's next sequences. */
 	#queued: Record<Screen, string> = { main: "", alternate: "" };
 	readonly #convertPng: PngConverter;
+	readonly #feed: ImageFeed | undefined;
+	readonly #feedTo: TerminalImagesOptions["feed"];
+	#cancelForget: (() => void) | undefined;
 	readonly #kittyReady: Accessor<boolean>;
 	readonly #kittyFiles: Accessor<boolean>;
 	readonly #files: BlobFiles | undefined;
@@ -208,6 +242,23 @@ export class TerminalImages {
 		this.#placeholders = options.placeholders ?? (() => false);
 		this.#encodeSixel = options.encodeSixel ?? encodeSixelAsync;
 		this.#convertPng = options.convertPng ?? bunPng;
+		this.#feedTo = options.feed;
+		if (options.feed) {
+			const { write, schedule } = options.feed;
+			this.#feed = new ImageFeed({
+				images: () => this.#fed(),
+				sharp: () => (this.#budget > 0 ? Math.min(this.#budget, FEED_IMAGES) : DEFAULT_IMAGE_BUDGET),
+				convertPng: this.#convertPng,
+				write,
+				schedule,
+				failed: (image, reason) => {
+					const { key } = image.source;
+					logger.warn("pi-tui: image could not be sent to the terminal", { key, error: String(reason) });
+					this.#entries.get(key)?.failed.set(true);
+					this.#feedTo?.replay();
+				},
+			});
+		}
 		this.#kittyReady = options.kittyReady ?? (() => true);
 		this.#kittyFiles = options.kittyFiles ?? (() => false);
 		this.#files = options.files;
@@ -227,11 +278,6 @@ export class TerminalImages {
 		if (budget === this.#budget) return;
 		this.#budget = budget;
 		this.#dirty = true;
-	}
-
-	/** Whether any image was ever painted for a terminal that draws images (history may still show it). */
-	get used(): boolean {
-		return this.#seq > 0;
 	}
 
 	/**
@@ -257,16 +303,39 @@ export class TerminalImages {
 				box = fitImage(source.widthPx, source.heightPx, { ...request, maxRows: screenRows }, cell, raster);
 			}
 		}
+		if (protocol === "kitty" && this.#feed && !kittyPlaceholdersFit(box.columns, box.rows)) {
+			const { maxColumns = KITTY_PLACEHOLDER_MAX_CELLS, maxRows = KITTY_PLACEHOLDER_MAX_CELLS } = request;
+			const bounds = {
+				...request,
+				maxColumns: Math.min(maxColumns, KITTY_PLACEHOLDER_MAX_CELLS),
+				maxRows: Math.min(maxRows, KITTY_PLACEHOLDER_MAX_CELLS),
+			};
+			box = fitImage(source.widthPx, source.heightPx, bounds, cell, raster);
+		}
 		const placeholders = protocol === "kitty" && this.#placeholders() && kittyPlaceholdersFit(box.columns, box.rows);
 		// Placements and SIXEL/iTerm2 sequences address the screen: nothing else can share their rows.
 		if (request.cells && !placeholders) return { rows: [label], columns: visibleWidth(label), state: "fallback" };
-		const entry = this.#acquire(source);
-		const fallback = (): ImageRows => ({
-			rows: [label, ...Array.from({ length: box.rows - 1 }, () => RESERVED_ROW)],
-			columns: visibleWidth(label),
-			state: "fallback",
-		});
-		if (!entry.live()) return fallback();
+		const entry = this.#acquire(source, request.block);
+		const fallback = (why = "couldn't draw this image"): ImageRows => {
+			const text = request.because?.(why) ?? label;
+			return {
+				rows: [text, ...Array.from({ length: box.rows - 1 }, () => RESERVED_ROW)],
+				columns: visibleWidth(text),
+				state: "fallback",
+			};
+		};
+		if (!entry.live()) {
+			return fallback(
+				this.#feed
+					? `older image, past the ${FEED_IMAGES} this terminal keeps`
+					: "older image, only the newest stay drawn (tui.maxInlineImages)",
+			);
+		}
+		if (this.#feed && placeholders) {
+			if (entry.failed()) return fallback();
+			const place = { id: entry.id, placement: this.#slot(entry, box) + 1, columns: box.columns, rows: box.rows };
+			return { rows: kittyPlaceholderRows(place), columns: box.columns, state: "image" };
+		}
 		switch (protocol) {
 			case "kitty": {
 				const data = this.#kittyData(entry);
@@ -323,8 +392,8 @@ export class TerminalImages {
 		this.#dirty = false;
 		const referenced = [...this.#entries.values()].filter(entry => entry.places.size > 0);
 		// iTerm2 images are part of the text grid and leave with the scrollback: nothing to free, so never demote them.
-		const budget = this.#capabilities().images === "iterm" ? 0 : this.#budget;
-		if (budget > 0 && referenced.length > budget) {
+		const budget = this.#capabilities().images === "iterm" ? 0 : this.#limit(referenced.length);
+		if (this.#feed || (budget > 0 && referenced.length > budget)) {
 			const ranks = new Map<Entry, number>();
 			for (const entry of referenced) {
 				let rank = -1;
@@ -332,10 +401,12 @@ export class TerminalImages {
 					rank = Math.max(rank, (block && position?.(block)) ?? Number.MAX_SAFE_INTEGER);
 				}
 				ranks.set(entry, rank);
+				entry.rank = rank;
 			}
 			referenced.sort((a, b) => ranks.get(b)! - ranks.get(a)! || b.seq - a.seq);
 		}
 		let changed = false;
+		let relabeled = false;
 		batch(() => {
 			for (let index = 0; index < referenced.length; index++) {
 				const entry = referenced[index]!;
@@ -343,8 +414,14 @@ export class TerminalImages {
 				if (entry.live.peek() === live) continue;
 				entry.live.set(live);
 				changed = true;
+				relabeled ||= entry.shown.size > 0;
 			}
 		});
+		if (this.#feed) {
+			this.#feed.changed();
+			if (relabeled) this.#feedTo?.replay();
+			return changed;
+		}
 		const multiplexer = this.#capabilities().multiplexer;
 		for (const entry of referenced) {
 			if (!entry.live.peek() && entry.held.size > 0) this.#free(entry, multiplexer);
@@ -361,6 +438,10 @@ export class TerminalImages {
 	 * per image and screen until it is freed.
 	 */
 	takeSequences(screen: Screen, rows: readonly string[]): ImageSequences {
+		if (this.#feed) {
+			this.#show(screen, rows);
+			return { uploads: "", commands: "" };
+		}
 		const deletes = this.#queued[screen];
 		this.#queued[screen] = "";
 		let uploads = "";
@@ -410,6 +491,49 @@ export class TerminalImages {
 		}
 	}
 
+	/** Fed images: a write draws `rows` on `screen`. */
+	#show(screen: Screen, rows: readonly string[]): void {
+		this.#feed!.setAlternate(screen === "alternate");
+		const drawn = kittyReferences(rows);
+		if (drawn.size === 0) return;
+		let changed = false;
+		for (const entry of this.#entries.values()) {
+			for (const placement of drawn.get(entry.id) ?? []) {
+				changed ||= !entry.shown.has(placement);
+				entry.shown.set(placement, true);
+			}
+		}
+		if (changed) this.#feed!.changed();
+	}
+
+	/** Fed images: those on screen or in history, newest first. */
+	#fed(): FedImage[] {
+		return [...this.#entries.values()]
+			.filter(entry => entry.shown.size > 0 && entry.live.peek() && !entry.failed.peek())
+			.sort((a, b) => b.rank - a.rank || b.seq - a.seq)
+			.slice(0, FEED_IMAGES)
+			.map(entry => {
+				const boxes = new Map<number, { columns: number; rows: number }>();
+				for (const [box, slot] of entry.slots) {
+					if (!entry.shown.has(slot + 1)) continue;
+					const [columns, rows] = box.split("x").map(Number) as [number, number];
+					boxes.set(slot + 1, { columns, rows });
+				}
+				return { id: entry.id, source: entry.source, boxes };
+			});
+	}
+
+	/** The terminal answered about the kitty image or query `id` (fed images). */
+	answered(id: number, ok: boolean): void {
+		this.#feed?.answered(id, ok);
+	}
+
+	/** Send no more fed images until more are drawn. */
+	stopFeed(): void {
+		this.#feed?.stop();
+		this.#cancelForget?.();
+	}
+
 	/**
 	 * The main screen and its history are being erased (the erase precedes
 	 * the next main-screen sequences). The erase frees images left without a
@@ -420,6 +544,20 @@ export class TerminalImages {
 	 */
 	cleared(): void {
 		if (this.#capabilities().images !== "kitty") return;
+		if (this.#feed) {
+			// Placements of placeholders outlive the erase. What is not drawn again soon is gone from history.
+			for (const { shown } of this.#entries.values())
+				for (const placement of shown.keys()) shown.set(placement, false);
+			this.#cancelForget?.();
+			this.#cancelForget = this.#feedTo!.schedule(REDRAW_MS, () => {
+				for (const [key, { shown, places }] of this.#entries) {
+					for (const [placement, drawn] of shown) if (!drawn) shown.delete(placement);
+					if (shown.size === 0 && places.size === 0) this.#entries.delete(key);
+				}
+				this.#feed!.changed();
+			});
+			return;
+		}
 		const multiplexer = this.#capabilities().multiplexer;
 		let out = kittyDeleteAll(multiplexer);
 		for (const entry of this.#entries.values()) {
@@ -435,6 +573,7 @@ export class TerminalImages {
 	 * kitty image now; the next sequences transmit the drawn ones again.
 	 */
 	reset(): void {
+		this.#feed?.verify();
 		const multiplexer = this.#capabilities().multiplexer;
 		for (const entry of this.#entries.values()) {
 			if (entry.held.size > 0) this.#free(entry, multiplexer);
@@ -477,7 +616,7 @@ export class TerminalImages {
 		});
 	}
 
-	#acquire(source: ImageSource): Entry {
+	#acquire(source: ImageSource, block: object | undefined): Entry {
 		let entry = this.#entries.get(source.key);
 		if (!entry) {
 			entry = {
@@ -492,6 +631,9 @@ export class TerminalImages {
 				virtual: { main: new Set(), alternate: new Set() },
 				png: undefined,
 				file: undefined,
+				rank: 0,
+				shown: new Map(),
+				failed: signal(false),
 				sixel: new Map(),
 			};
 			this.#entries.set(source.key, entry);
@@ -504,7 +646,7 @@ export class TerminalImages {
 		}
 		entry.source = source;
 		const { places } = entry;
-		const place = { block: this.painting };
+		const place = { block };
 		places.add(place);
 		this.#dirty = true;
 		onCleanup(() => {
@@ -564,8 +706,8 @@ export class TerminalImages {
 
 	/**
 	 * The PNG data kitty gets for `entry`: the source itself, or its
-	 * conversion (undefined while it runs, null when it failed). `track`
-	 * makes a painter rerun once the conversion lands.
+	 * conversion (undefined while it runs, null when it failed). `track` makes a
+	 * painter rerun once the conversion lands.
 	 */
 	#kittyData(entry: Entry, track = true): string | null | undefined {
 		if (entry.source.mime === "image/png") return entry.source.data;
@@ -635,6 +777,15 @@ export class TerminalImages {
 			logger.debug("pi-tui: image file changed or too long a path; sending its data", { path: file.path });
 		}
 		return kittyTransmit(data, entry.id, multiplexer);
+	}
+
+	/**
+	 * Images drawn at once, of `count` (0 or less: unlimited). Fed images past the most a pane holds are
+	 * demoted several at a time: each time history is written anew, to say so in their place.
+	 */
+	#limit(count: number): number {
+		if (!this.#feed) return this.#budget;
+		return count <= FEED_IMAGES ? 0 : count - Math.ceil((count - FEED_IMAGES) / DEMOTE_STEP) * DEMOTE_STEP;
 	}
 
 	/** Free the oldest kitty images not drawn now until at most `budget` stay resident (deletes are queued). */

@@ -83,9 +83,12 @@ describe("image painter", () => {
 			paint(env, older, 40);
 			paint(env, newer, 40);
 			expect(images.settle()).toBe(true);
-			// The label is cut to the image box (4 columns).
-			const fallback = paint(env, older, 40);
-			expect(fallback.map(stripEscapes)).toEqual(["old…", ""]);
+			// The label says why, over the image's width if need be.
+			const fallback = paint(env, older, 80);
+			expect(fallback.map(stripEscapes)).toEqual([
+				"older · older image, only the newest stay drawn (tui.maxInlineImages)",
+				"",
+			]);
 			expect(fallback[1]).toBe(RESERVED_ROW);
 			expect(paint(env, newer, 40)[0]).toContain("\x1b_Ga=p");
 			dispose();
@@ -129,6 +132,46 @@ test("past the budget, a replay keeps the images at the end of the document, not
 		expect(replay).toContain("pic0");
 		expect(replay).not.toContain("pic4");
 		expect(replay).not.toContain("pic5");
+	} finally {
+		backend.stop();
+		surface.dispose();
+		await term.driver.stop();
+	}
+});
+
+test("past the budget, an image that loads late still ranks by where it is, not as the newest", async () => {
+	const term = await startProcessDriver({ env: { PI_FORCE_IMAGE_PROTOCOL: "kitty", PI_KITTY_PLACEHOLDERS: "0" } });
+	term.driver.images.setBudget(1);
+	const [early, late] = [1, 2].map(n => registerBlob(Buffer.concat([PNG_BYTES, Buffer.from([2, n])]), "image/png"));
+	const loaded = signal<string | undefined>(undefined);
+	const surface = createSurface(() => ({
+		main: [
+			<col key="old">
+				<image blob={() => loaded()} w={100} h={40} alt="early" />
+			</col>,
+			<col key="new">
+				<image blob={late} w={100} h={40} alt="late" />
+			</col>,
+		],
+	}));
+	const backend = new TermBackend({
+		surface,
+		driver: term.driver,
+		theme: () => theme,
+		images: driverImages(term.driver.images, () => term.driver.capabilities),
+		frameInterval: 0,
+	});
+	try {
+		backend.start();
+		loaded.set(early);
+		for (let i = 0; i < 5; i++) backend.renderNow();
+		term.output.length = 0;
+		backend.replayHistory();
+		for (let i = 0; i < 5; i++) backend.renderNow();
+		const replay = term.output.join("");
+		expect(stripEscapes(replay)).toContain("early · older image");
+		expect(stripEscapes(replay)).not.toContain("late · older image");
+		expect(replay).toContain("\x1b_Ga=p,");
 	} finally {
 		backend.stop();
 		surface.dispose();

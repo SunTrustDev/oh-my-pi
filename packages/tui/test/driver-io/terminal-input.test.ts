@@ -412,10 +412,10 @@ describe("ProcessTerminalInput probe replies", () => {
 		],
 		["keeps SIXEL off for a zero geometry", {}, ["\x1b[?2;3;0;0S", "\x1b[?62;4;22c", DA1, DA1], { images: null }],
 		[
-			"enables SIXEL in an Orca background tab, which answers DA1 but no XTSMGRAPHICS",
+			"draws kitty graphics in an Orca tab that says so, though one in the background answers no probe",
 			{ env: { ORCA_PANE_KEY: "p", ORCA_WORKTREE_ID: "w", ORCA_IMAGE_PROTOCOL: "kitty" } },
 			["\x1b[?61;4c", DA1, DA1],
-			{ images: "sixel" },
+			{ images: "kitty" },
 		],
 		[
 			"keeps SIXEL off in Orca with inline images disabled",

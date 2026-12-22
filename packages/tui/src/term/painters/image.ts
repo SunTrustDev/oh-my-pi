@@ -67,7 +67,7 @@ export function pictureRows(
 	cx: PaintContext,
 	options: { readonly label: string; readonly cells?: boolean },
 ): ImageRows | undefined {
-	const fallback = truncate(options.label, cx.width);
+	const because = (why: string): string => truncate(`${options.label}${cx.theme.fg("dim", ` · ${why}`)}`, cx.width);
 	const entry = picture.blob ? getBlob(picture.blob) : undefined;
 	if (!cx.images || !entry || !picture.blob || !picture.w || !picture.h) return undefined;
 	const cell = cx.images.cell();
@@ -90,7 +90,10 @@ export function pictureRows(
 		},
 		{
 			...(fits ? {} : { maxColumns, ...(Number.isFinite(maxRows) ? { maxRows } : {}) }),
-			fallback,
+			fallback: truncate(options.label, cx.width),
+			because,
+			block: cx.root,
+
 			...(options.cells ? { cells: true } : {}),
 		},
 	);

@@ -68,6 +68,14 @@ export function insideMultiplexer(env: Env): boolean {
 	return id !== null && id !== "orca";
 }
 
+/**
+ * Whether we talk to an Orca pane that draws kitty graphics: it says so while its inline images are
+ * on, shown or in the background (where it answers no probe).
+ */
+export function insideOrcaKitty(env: Env): boolean {
+	return env.ORCA_IMAGE_PROTOCOL?.trim().toLowerCase() === "kitty" && classifyMultiplexer(env) === "orca";
+}
+
 /** Whether this is a remote session (the terminal is on the other side of an SSH hop). */
 export function isSsh(env: Env): boolean {
 	return Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
