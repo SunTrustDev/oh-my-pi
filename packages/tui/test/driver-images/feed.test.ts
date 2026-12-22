@@ -34,6 +34,8 @@ function orca(options: Partial<TerminalImagesOptions> = {}) {
 		evicted: 0,
 		replays: 0,
 		reject: undefined as number | undefined,
+		/** Uploads still to arrive with a part missing. */
+		damage: 0,
 	};
 	/** Pixels of the last conversions, by the PNG they gave. */
 	const sizes = new Map<string, number>();
@@ -52,8 +54,10 @@ function orca(options: Partial<TerminalImagesOptions> = {}) {
 				continue;
 			}
 			if (action === "q") reply(id, true);
-			else if (action === "T" && pane.reject === id) reply(id, false);
-			else if (action === "T") {
+			else if (action === "T" && (pane.reject === id || pane.damage > 0)) {
+				pane.damage--;
+				reply(id, false);
+			} else if (action === "T") {
 				pane.images.delete(id);
 				pane.images.set(id, {
 					pixels: sizes.get(payload) ?? 1,
@@ -254,14 +258,27 @@ it("finds and sends what the pane lost since, on a redraw", async () => {
 	expect(pane.uploads).toHaveLength(3);
 });
 
-it("says so when the terminal rejects an image, and asks nothing further", async () => {
-	const { pane, pass, add, draw } = orca();
+it("sends again an image that arrived damaged, as when the pane is shown halfway through it", async () => {
+	const { pane, pass, add, draw, complete } = orca();
+	for (let i = 0; i < 3; i++) add(`i${i}`);
+	pane.damage = 2;
+	const rows = draw();
+	await pass(1000);
+	expect(complete(rows)).toBe(true);
+	expect(draw().map(({ state }) => state)).toEqual(["image", "image", "image"]);
+	expect(pane.replays).toBe(0);
+});
+
+it("says so when the terminal keeps rejecting an image, and asks nothing further", async () => {
+	const { pane, pass, add, draw, complete } = orca();
 	add("a");
+	add("b");
 	const [first] = draw();
 	const [r, g, b] = /38;2;(\d+);(\d+);(\d+)/.exec(first!.rows[0]!)!.slice(1).map(Number);
 	pane.reject = r! * 65536 + g! * 256 + b!;
 	await pass(500);
 	expect(Bun.stripANSI(draw()[0]!.rows[0]!)).toBe("couldn't draw this image");
+	expect(complete(draw().slice(1))).toBe(true);
 	expect(pane.replays).toBe(1);
 	const sent = pane.uploads.length;
 	await pass(5000);
