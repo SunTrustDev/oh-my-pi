@@ -53,6 +53,8 @@ interface SendMark {
 	seq: number;
 	/** The message's opening text (see {@link excerptOf}), for notices that quote an ask or a promise. */
 	excerpt: string;
+	/** The message asks something (see {@link asksQuestion}). */
+	question: boolean;
 }
 
 /** Mailbox cap per agent; oldest messages are dropped beyond it. */
@@ -66,6 +68,11 @@ function excerptOf(body: string): string {
 	return text.length <= EXCERPT_MAX_CHARS ? text : `${text.slice(0, EXCERPT_MAX_CHARS - 1)}…`;
 }
 
+/** Whether `body` asks something: a question mark ends a word, unlike one inside a URL or `a?.b`. */
+function asksQuestion(body: string): boolean {
+	return /[?？؟](?=[\s"'”’)\]*_`]|$)/u.test(body);
+}
+
 /** A direct message still waiting for its answer; see {@link IrcBusApi.unansweredSends}. */
 export interface UnansweredSend {
 	/** The agent asked. */
@@ -74,6 +81,8 @@ export interface UnansweredSend {
 	sentAt: number;
 	/** The agent asked sent progress since: it promised a later reply. */
 	promised: boolean;
+	/** One of the unanswered messages to it asks a question; a statement alone expects no reply. */
+	asks: boolean;
 	/** Opening text of that message. */
 	ask: string;
 	/** Opening text of the agent's latest progress note since, when `promised`. */
@@ -173,6 +182,8 @@ export class IrcBus implements IrcBusApi {
 	readonly #lastReply = new Map<string, Map<string, SendMark>>();
 	/** The latest direct (non-broadcast, non-progress, non-relay) send per `from` → `to`; see {@link unansweredSends}. */
 	readonly #lastDirect = new Map<string, Map<string, SendMark>>();
+	/** The latest {@link #lastDirect} send per `from` → `to` that asks a question. */
+	readonly #lastQuestion = new Map<string, Map<string, SendMark>>();
 	/** The latest progress message per `from` → `to`: a promise that a reply will follow. */
 	readonly #lastProgress = new Map<string, Map<string, SendMark>>();
 	/** The latest job-carried reply per agent → owner; see {@link IrcBus.recordReply}. */
@@ -204,7 +215,12 @@ export class IrcBus implements IrcBusApi {
 		const message: IrcMessage = { ...msg, id: Snowflake.next(), ts: Date.now() };
 		// Taken before delivery: a reply sent while this message is still being
 		// delivered must still order after it.
-		const mark: SendMark = { ts: message.ts, seq: ++this.#sendSeq, excerpt: excerptOf(message.body) };
+		const mark: SendMark = {
+			ts: message.ts,
+			seq: ++this.#sendSeq,
+			excerpt: excerptOf(message.body),
+			question: asksQuestion(message.body),
+		};
 		const receipt = await this.#deliver(message, { localOnly });
 		if (receipt.outcome !== "failed") {
 			if (message.progress) {
@@ -213,7 +229,7 @@ export class IrcBus implements IrcBusApi {
 				this.#record(this.#lastSent, message.from, message.to, mark);
 				if (!message.broadcast) {
 					this.#record(this.#lastReply, message.from, message.to, mark);
-					if (!message.wakeRelay) this.#record(this.#lastDirect, message.from, message.to, mark);
+					if (!message.wakeRelay) this.#recordDirect(message, mark);
 				}
 			}
 		}
@@ -240,7 +256,12 @@ export class IrcBus implements IrcBusApi {
 
 	park(msg: Omit<IrcMessage, "id" | "ts">): IrcMessage {
 		const message: IrcMessage = { ...msg, id: Snowflake.next(), ts: Date.now() };
-		const mark: SendMark = { ts: message.ts, seq: ++this.#sendSeq, excerpt: excerptOf(message.body) };
+		const mark: SendMark = {
+			ts: message.ts,
+			seq: ++this.#sendSeq,
+			excerpt: excerptOf(message.body),
+			question: asksQuestion(message.body),
+		};
 		this.#enqueue(message);
 		// Counts as sent: a reply wait on the recipient blocks for its answer.
 		if (message.progress) {
@@ -248,9 +269,14 @@ export class IrcBus implements IrcBusApi {
 		} else {
 			this.#record(this.#lastSent, message.from, message.to, mark);
 			this.#record(this.#lastReply, message.from, message.to, mark);
-			this.#record(this.#lastDirect, message.from, message.to, mark);
+			this.#recordDirect(message, mark);
 		}
 		return message;
+	}
+
+	#recordDirect({ from, to }: IrcMessage, mark: SendMark): void {
+		this.#record(this.#lastDirect, from, to, mark);
+		if (mark.question) this.#record(this.#lastQuestion, from, to, mark);
 	}
 
 	#record(table: Map<string, Map<string, SendMark>>, from: string, to: string, mark: SendMark): void {
@@ -265,7 +291,12 @@ export class IrcBus implements IrcBusApi {
 
 	/** Instance half of {@link IrcBus.recordReply}: records the job-carried reply on this bus. */
 	recordReply(from: string, to: string): void {
-		this.#record(this.#lastJobReply, from, to, { ts: Date.now(), seq: ++this.#sendSeq, excerpt: "" });
+		this.#record(this.#lastJobReply, from, to, {
+			ts: Date.now(),
+			seq: ++this.#sendSeq,
+			excerpt: "",
+			question: false,
+		});
 	}
 
 	/**
@@ -287,7 +318,8 @@ export class IrcBus implements IrcBusApi {
 	 * progress must not). "Since" is by send order, not timestamp, so an answer
 	 * to an earlier question never settles a later one sent within the same
 	 * millisecond. Each row quotes the asking message and, when promised, the
-	 * latest progress note.
+	 * latest progress note, and says whether a question is among the messages
+	 * still unanswered: a later statement does not withdraw an earlier question.
 	 */
 	unansweredSends(from: string, sinceTs: number): UnansweredSend[] {
 		const sends = this.#lastDirect.get(from);
@@ -295,10 +327,17 @@ export class IrcBus implements IrcBusApi {
 		const unanswered: UnansweredSend[] = [];
 		for (const [to, sent] of sends) {
 			if (sent.ts < sinceTs) continue;
-			const after = (table: Map<string, Map<string, SendMark>>) => (table.get(to)?.get(from)?.seq ?? 0) > sent.seq;
+			const after = (table: Map<string, Map<string, SendMark>>, seq = sent.seq) =>
+				(table.get(to)?.get(from)?.seq ?? 0) > seq;
 			const promised = after(this.#lastProgress);
 			if (after(this.#lastReply) || (!promised && after(this.#lastJobReply))) continue;
-			const row: UnansweredSend = { to, sentAt: sent.ts, promised, ask: sent.excerpt };
+			const question = this.#lastQuestion.get(from)?.get(to);
+			const asks =
+				question !== undefined &&
+				question.ts >= sinceTs &&
+				!after(this.#lastReply, question.seq) &&
+				(promised || !after(this.#lastJobReply, question.seq));
+			const row: UnansweredSend = { to, sentAt: sent.ts, promised, asks, ask: sent.excerpt };
 			const promise = promised ? this.#lastProgress.get(to)?.get(from)?.excerpt : undefined;
 			if (promise !== undefined) row.promise = promise;
 			unanswered.push(row);

@@ -1182,6 +1182,11 @@ describe("agentLoop with AgentMessage", () => {
 		// `a` settles with the later `a-2` still running.
 		gate("a-1").resolve();
 		await a;
+		// A finished earlier call shows its result; the still running later one was never offered.
+		expect(offered.map(({ result, isError }) => ({ text: result?.content, isError }))).toEqual([
+			{ text: [{ type: "text", text: "ok" }], isError: false },
+			{ text: [{ type: "text", text: "ok" }], isError: false },
+		]);
 		// Only the earlier calls were offered, each with its effect.
 		expect(offered.map(({ id, name, effect }) => ({ id, name, effect }))).toEqual([
 			{ id: "a-1", name: "a", effect: "exec" },

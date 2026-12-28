@@ -4,6 +4,7 @@ import {
 	type AgentToolContext,
 	type AgentToolResult,
 	type AgentToolUpdateCallback,
+	type EarlierToolCall,
 	TOOL_INTERRUPT_ABORT_REASON,
 } from "@oh-my-pi/pi-agent-core";
 import { formatDuration, logger, prompt } from "@oh-my-pi/pi-utils";
@@ -13,6 +14,7 @@ import { parsePeerAddress } from "../irc/mesh-protocol";
 import waitDescription from "../prompts/tools/wait.md" with { type: "text" };
 import waitElapsedTemplate from "../prompts/tools/wait-elapsed.md" with { type: "text" };
 import waitIdleTemplate from "../prompts/tools/wait-idle.md" with { type: "text" };
+import waitUnseenTemplate from "../prompts/tools/wait-unseen.md" with { type: "text" };
 import waitIdleForkTemplate from "../prompts/tools/wait-idle-fork.md" with { type: "text" };
 import type { ToolSession } from ".";
 import type { AsyncJob, AsyncJobManagerApi } from "../async/job-manager";
@@ -39,7 +41,7 @@ import type { PromptCacheEntry } from "../session/cache-warmer";
 import { stalledWaiters } from "../session/stalled-waiters";
 import { RpcTimeoutError } from "../thread/rpc";
 import type { IrcMessage } from "../irc/irc-types";
-import { earlierCalls, everyCall } from "./earlier-calls";
+import { earlierCalls } from "./earlier-calls";
 import type { CoordinationDetails } from "./details/wait";
 import { throwIfAborted } from "./tool-errors";
 
@@ -49,8 +51,8 @@ const waitSchema = type({});
 /**
  * Windows (ms) a blocking wait gives its first wake before it returns with
  * nothing new under `wait.idleTimeout: ladder` (the default; a job or service
- * wait otherwise takes the configured window, or none, every time; a reply or
- * parent wait always takes these). The first idle wait hands the agent its turn back early while
+ * wait otherwise takes the configured window, or none, every time; a reply
+ * wait always takes these). The first idle wait hands the agent its turn back early while
  * work warms up; a back-to-back idle wait means it has nothing else to do, so
  * it takes the top window, and keeps taking it while the waits stay
  * back-to-back. The first wait also skips the floor for a job that already
@@ -59,7 +61,7 @@ const waitSchema = type({});
  * request. Without a known prompt-cache lifetime, the top window stays inside
  * the shortest (5-minute) prompt-cache lifetime; when the session tracks a
  * longer cache lifetime (see {@link waitTopMs}), both job/service waits and
- * reply/parent waits stretch to `ttlMs - margin` (capped at 10m) so idle
+ * reply waits stretch to `ttlMs - margin` (capped at 10m) so idle
  * returns still hit a warm cache with far fewer requests per hour of waiting
  * (live job progress still streams to the UI via `onUpdate` every 500ms).
  */
@@ -147,6 +149,21 @@ function interruptedResult(): AgentToolResult<CoordinationDetails> {
 	};
 }
 
+/**
+ * Whether an earlier call of the wait's batch holds an outcome the model has not read: the batch's results reach it
+ * together, so blocking on anything else would hide a finished or failed run. A backgrounded run has none yet, and a
+ * write or todo update that succeeded says nothing to act on. A second wait never blocks: the first one's report,
+ * empty or not, is the model's to act on.
+ */
+function hasUnreadResult(call: EarlierToolCall): boolean {
+	if (!call.result) return false;
+	if (call.isError || call.name === "wait") return true;
+	// The tool's own declaration, not `call.effect`: an allowlisted shell command has the write tier too.
+	if (call.tool?.effect === "write" || call.name === "todo") return false;
+	const details = call.result.details as { async?: { state?: string } } | undefined;
+	return details?.async?.state !== "running";
+}
+
 /** An agent waiting on the caller, directly or through the agents `via` (nearest it first). */
 interface BlockedOnCaller {
 	id: string;
@@ -154,15 +171,13 @@ interface BlockedOnCaller {
 }
 
 interface PendingReplies {
-	/** Agents asked that can still answer: running, holding the question for a turn of its own, or that promised a reply and have something to wake them, and not blocked on the caller or the user; plus the caller's live parent (see {@link liveParent}). */
+	/** Agents asked that can still answer: running, holding the question for a turn of its own, or that promised a reply and have something to wake them, and not blocked on the caller or the user. */
 	from: string[];
-	/** The caller's live parent, when it is in these lists without having been asked. */
-	parent?: string;
 	/** Agents asked that cannot answer before the caller acts: they wait on it (see `AgentAwaits.blockedVia`). */
 	blocked: BlockedOnCaller[];
 	/** Agents asked that cannot answer before the user does: a dialog of theirs waits on the user (`ask`, an approval), or a top-level agent is idle with nothing to wake it. */
 	onUser: string[];
-	/** Subagents that promised a reply, or the live parent, now idle with nothing to wake them but a message (see `AgentSessionHandle.hasPendingWake`). */
+	/** Subagents that promised a reply, now idle with nothing to wake them but a message (see `AgentSessionHandle.hasPendingWake`). */
 	stalled: string[];
 	/** Agents asked whose turn ended without an answer, or that are gone. */
 	stopped: string[];
@@ -171,8 +186,10 @@ interface PendingReplies {
 }
 
 /**
- * Agents the caller messaged during its current run that have not answered
- * yet, split by whether a reply can still come. A message back answers, and
+ * Agents that owe the caller a reply from its current run, split by whether
+ * it can still come. A question owes one, and so do a promised answer and any
+ * message to the caller's own subagent, whose turn reports back; a statement
+ * to anyone else expects none. A message back answers, and
  * so does a settled job of the agent the caller owns, which delivers its
  * result. A running agent, or one still holding the question for a turn of
  * its own (a subagent answers a message that reached it as it finished after
@@ -180,24 +197,23 @@ interface PendingReplies {
  * promising a later reply while something can still wake it. Any other idle
  * agent has finished the turn it got the question in, and any automatic reply
  * (a woken subagent's relayed output) has arrived by then. An idle promiser
- * (or parent) with nothing to wake it acts only once messaged: a top-level
+ * with nothing to wake it acts only once messaged: a top-level
  * agent waits on the user, a subagent is stalled.
  */
 function pendingReplies(messaging: WaitMessaging): PendingReplies {
 	const { registry, senderId } = messaging;
 	const replies: PendingReplies = { from: [], blocked: [], onUser: [], stalled: [], stopped: [], elsewhere: [] };
 	const since = registry.get(senderId)?.session?.runStartedAt ?? 0;
-	const asked = new Set<string>();
 	const mesh = agentMesh();
-	for (const { to, sentAt, promised } of IrcBus.global().unansweredSends(senderId, since)) {
-		asked.add(to);
+	for (const { to, sentAt, promised, asks } of IrcBus.global().unansweredSends(senderId, since)) {
+		const ref = registry.get(to);
+		if (!asks && !promised && ref?.parentId !== senderId) continue;
 		const peer = mesh && parsePeerAddress(to);
-		if (mesh && peer && !registry.get(to) && mesh.peer(peer.pid)) {
+		if (mesh && peer && !ref && mesh.peer(peer.pid)) {
 			// Another instance's agent: its state is not visible here, so a live instance can still answer.
 			replies.from.push(to);
 			continue;
 		}
-		const ref = registry.get(to);
 		if (ref?.runsElsewhere) {
 			replies.elsewhere.push(to);
 			continue;
@@ -212,30 +228,7 @@ function pendingReplies(messaging: WaitMessaging): PendingReplies {
 		else if (session.hasPendingWake) replies.from.push(to);
 		else (ref.kind === "main" ? replies.onUser : replies.stalled).push(to);
 	}
-	const parent = liveParent(messaging);
-	const parentRef = parent ? registry.get(parent) : undefined;
-	if (parent && parentRef && !asked.has(parent)) {
-		replies.parent = parent;
-		// Sent at 0: any block of the parent's counts, even one a message could end,
-		// since the caller is waiting rather than sending one.
-		const via = registry.awaits.blockedVia(parent, senderId, 0);
-		if (via) replies.blocked.push({ id: parent, via });
-		else if (registry.awaits.blocksOn(parent, USER_AWAIT_ID, 0)) replies.onUser.push(parent);
-		else if (parentRef.session?.hasPendingWake) replies.from.push(parent);
-		else (parentRef.kind === "main" ? replies.onUser : replies.stalled).push(parent);
-	}
 	return replies;
-}
-
-/**
- * The caller's spawning parent while its session is live. A parent directs
- * its subagent and may message it at any time ("wait for my go"), so a
- * subagent's wait with nothing else to block on blocks for it, unless the
- * parent is itself waiting on the caller or the user.
- */
-function liveParent(messaging: WaitMessaging): string | undefined {
-	const parentId = messaging.registry.get(messaging.senderId)?.parentId;
-	return parentId && messaging.registry.get(parentId)?.session ? parentId : undefined;
 }
 
 /**
@@ -270,7 +263,7 @@ function waitingOnCaller(blocked: readonly BlockedOnCaller[]): string {
 }
 
 /** Why a reply wait cannot (or can no longer) get its answer. */
-function noReplyText(replies: PendingReplies): string {
+function noReplyText(replies: PendingReplies, subagent: boolean): string {
 	if (replies.blocked.length > 0) {
 		return `${waitingOnCaller(replies.blocked)}, so it cannot reply before you act. Answer it first, or finish without its reply.`;
 	}
@@ -286,7 +279,10 @@ function noReplyText(replies: PendingReplies): string {
 	if (replies.elsewhere.length > 0) {
 		return `${idList(replies.elsewhere)} runs outside this session and cannot message back; its turn results reach its owner as job results. Go on without a reply.`;
 	}
-	return "no background job or service you started is running, and no agent you messaged this run owes a reply. Other agents' results and messages arrive on their own.";
+	const next = subagent
+		? " Continue your assignment, or finish it. Need an answer first? Ask a question (with `?`), then wait."
+		: "";
+	return `no background job or service you started is running, and no agent you messaged this run owes a reply. Other agents' results and messages arrive on their own.${next}`;
 }
 
 function elapsedReport(
@@ -407,14 +403,15 @@ function skipLateRead(error: unknown, what: string): void {
 
 /**
  * Blocks on background jobs and services the calling agent started, or on
- * the reply to a message it sent this run, or (for a subagent) its live
- * parent's next message. Other agents' work never sustains a wait: a peer
- * owes no message. A reply wait ends once no agent asked can
+ * the reply to a question it sent this run. Other agents' work never sustains
+ * a wait: neither a peer nor the parent owes a message nobody asked for. A
+ * wait behind a call of its own batch whose result the model has not read
+ * returns at once (see `hasUnreadResult`). A reply wait ends once no agent asked can
  * still answer soon: each one finished its turn, is blocked on the caller
  * itself (the cycle that would park both sides), is waiting on the user, or
  * is idle with nothing but a message to wake it. A wait that would block on
  * subagents waiting on the caller returns at once, naming them. While it
- * blocks on agents (subagents' jobs, the agents asked, the parent), a wait
+ * blocks on agents (subagents' jobs, the agents asked), a wait
  * holds on them in `AgentAwaits`, which their own waits and turn ends read.
  * With nothing new, a wait returns after a short first window and a long window
  * for back-to-back waits. The interactive session's job waits and jobs that have
@@ -452,10 +449,13 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 	#description = "";
 	/** The `wait.idleTimeout` value {@link #description} was rendered for. */
 	#descriptionFor: WaitIdleTimeout | undefined;
+	/** A spawned agent: its wait's texts say to ask its parent or finish. */
+	readonly #subagent: boolean;
 
 	constructor(private readonly session: ToolSession) {
 		this.#endTurn = session.tuiTranscript === true;
-		this.#assignmentWait = (session.taskDepth ?? 0) > 0 || session.tanFork === true;
+		this.#subagent = (session.taskDepth ?? 0) > 0;
+		this.#assignmentWait = this.#subagent || session.tanFork === true;
 	}
 
 	get description(): string {
@@ -464,7 +464,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 			this.#description = prompt.render(waitDescription, {
 				endTurn: this.#endTurn,
 				externalHost: this.session.backgroundLifecycle !== "interactive",
-				subagent: (this.session.taskDepth ?? 0) > 0,
+				subagent: this.#subagent,
 				ladder: idleTimeout === "ladder",
 				untilNews: idleTimeout === "none",
 				longest: formatDuration(typeof idleTimeout === "number" ? idleTimeout : WAIT_TOP_MIN_MS),
@@ -482,8 +482,12 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		context?: AgentToolContext,
 	): Promise<AgentToolResult<CoordinationDetails>> {
 		// The earlier `task`/`bash`/`eval` calls of the batch register the jobs this call waits on.
+		const batch: EarlierToolCall[] = [];
 		try {
-			const earlier = earlierCalls(context, signal, everyCall);
+			const earlier = earlierCalls(context, signal, call => {
+				batch.push(call);
+				return true;
+			});
 			if (earlier) await earlier;
 		} catch (error) {
 			// An interrupt (queued before this call, or landing while earlier calls run) ends the wait through the
@@ -507,6 +511,24 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		if (handOff) {
 			await handOff;
 			return interruptedResult();
+		}
+		// A wait inside a cell or command reports to that run, not to the model: its batch does not matter.
+		const unread = caller === undefined && !signal?.aborted ? batch.find(hasUnreadResult) : undefined;
+		if (unread) {
+			const running = manager ? waitableJobs(manager, senderId, caller).filter(stillRunning) : [];
+			return {
+				content: [
+					{
+						type: "text",
+						text: prompt.render(waitUnseenTemplate, {
+							call: unread.name,
+							running: idList(running.map(job => job.id)),
+						}),
+					},
+				],
+				details: { op: "wait", jobs: [] },
+				useless: true,
+			};
 		}
 		// Refreshes owned-service tracking only; jobs are in-process, so a hung
 		// daemon must not turn every wait into an error.
@@ -588,16 +610,13 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 				// An idle poll, not a failure: `useless` lets compaction elide it and
 				// `noop` feeds the loop guard's empty-poll streak, so repeated empty
 				// polls trip it despite the wait exemption, unless an interrupt (news
-				// for the model) landed meanwhile, the text names an agent asked that
-				// can no longer answer, or an agent waited on is stalled (only the
-				// caller's message wakes it).
-				const askedStuck = [
-					...replies.blocked.map(({ id }) => id),
-					...replies.onUser,
-					...replies.stopped,
-					...replies.elsewhere,
-				].some(id => id !== replies.parent);
-				const news = signal?.aborted || askedStuck || replies.stalled.length > 0;
+				// for the model) landed meanwhile, or the text names an agent asked
+				// that can no longer answer.
+				const news =
+					signal?.aborted ||
+					[replies.blocked, replies.onUser, replies.stalled, replies.stopped, replies.elsewhere].some(
+						agents => agents.length > 0,
+					);
 				// Jobs whose rows are gone read as missing; say where their results went.
 				const gone = (manager?.getEvictedJobs({ ownerId: senderId }) ?? [])
 					.filter(record => callStartedAt - record.evictedAt < RECENTLY_EVICTED_MS)
@@ -608,7 +627,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 					content: [
 						{
 							type: "text",
-							text: `Nothing to wait for: ${noReplyText(replies)}${gone ? `\nFinished earlier:${gone}` : ""}`,
+							text: `Nothing to wait for: ${noReplyText(replies, this.#subagent)}${gone ? `\nFinished earlier:${gone}` : ""}`,
 						},
 					],
 					details: { op: "wait", jobs: [] },
@@ -679,10 +698,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 		const span = this.#idleSpan(replyWait, streak, waited);
 		const serviceAbort = new AbortController();
 		const serviceLeg = serviceRunning ? waitForOwnedServiceCompletion(this.session, serviceAbort.signal) : undefined;
-		const initialReplies = replyWait ? pendingReplies(messaging) : undefined;
-		const asked = initialReplies?.from ?? [];
-		// Only the parent can end this wait, and the caller asked it nothing.
-		const parentOnly = asked.length === 1 && asked[0] === initialReplies?.parent;
+		const asked = replyWait ? pendingReplies(messaging).from : [];
 		const busAbort = new AbortController();
 		// Ends the job watch (see nextReport) once the wait settles.
 		const reportAbort = new AbortController();
@@ -729,7 +745,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 			}
 		}
 		// A wait that only these subagents' results can end blocks the caller on
-		// them, and a reply or parent wait on the agents that can still answer (a
+		// them, and a reply wait on the agents that can still answer (a
 		// message from one ends it, a promise keeps it going): their own waits
 		// and turn ends read these holds. A bash job or service is another way
 		// out, so such a wait blocks on no one.
@@ -916,12 +932,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 			if (wake === "timeout" && span) {
 				const blocking = this.#blockedOnIdleCaller(messaging, jobs, serviceRunning);
 				const text = replyWait
-					? elapsedReport(
-							parentOnly ? `No message from \`${asked[0]}\`` : "No reply",
-							span,
-							this.#endTurn,
-							blocking,
-						)
+					? elapsedReport("No reply", span, this.#endTurn, blocking)
 					: `${elapsedReport("No service finished", span, this.#endTurn, blocking, this.session.backgroundLifecycle !== "interactive")} Read ${idList(liveOwnedServiceNames(this.session).map(name => `proc://${name}`)) || "proc://"} for status and logs.`;
 				// A wait that ran out with nothing to report is an idle poll.
 				const result: AgentToolResult<CoordinationDetails> = {
@@ -937,7 +948,7 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 						type: "text",
 						text:
 							wake === "unanswerable" && noReply
-								? noReplyText(noReply)
+								? noReplyText(noReply, this.#subagent)
 								: "A service finished. Read proc:// for its status and output.",
 					},
 				],
@@ -952,8 +963,8 @@ export class WaitTool implements AgentTool<typeof waitSchema, CoordinationDetail
 	/**
 	 * The window a wait blocks with nothing new before it returns, and the top
 	 * window its elapsed report promises the next wait; `undefined` when only
-	 * news ends it. A job or service wait follows `wait.idleTimeout`; a reply or
-	 * parent wait always takes the ladder, since it also ends once no agent asked
+	 * news ends it. A job or service wait follows `wait.idleTimeout`; a reply
+	 * wait always takes the ladder, since it also ends once no agent asked
 	 * can still answer.
 	 */
 	#idleSpan(replyWait: boolean, streak: IdleStreak | undefined, jobs: readonly AsyncJob[]): IdleSpan | undefined {

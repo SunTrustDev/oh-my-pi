@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Agents no longer sit in `wait` while a finished or failed result from the same message goes unread, and a second `wait` in one message returns at once.
+- Subagents no longer wait for a parent they asked nothing, and status messages no longer count as questions: `wait` blocks for a reply only after a message with a question mark, a promised answer, or work given to the agent's own subagent.
+
 ## [19.8.15] - 2026-12-27
 
 ### Added

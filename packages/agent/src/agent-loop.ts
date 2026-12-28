@@ -3786,6 +3786,12 @@ async function executeToolCalls(
 		tool: record.tool,
 		args: record.args,
 		effect: resolveToolEffect(record.tool, record.args),
+		get result() {
+			return record.result;
+		},
+		get isError() {
+			return record.isError;
+		},
 	}));
 	const settled = records.map(() => Promise.withResolvers<void>());
 	const earlierSettled = (index: number, matches: (call: EarlierToolCall) => boolean): Promise<void> | undefined => {

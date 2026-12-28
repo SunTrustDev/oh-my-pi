@@ -3,6 +3,7 @@ import {
 	type Agent,
 	type AgentMessage,
 	type AgentToolContext,
+	type EarlierToolCall,
 	type AgentToolResult,
 	TOOL_INTERRUPT_ABORT_REASON,
 } from "@oh-my-pi/pi-agent-core";
@@ -201,9 +202,8 @@ class LiveSession {
 }
 
 /**
- * Registers `Main` and `Child`. `Child` is `Main`'s subagent only with
- * `subagent`: a live parent may message its subagent at any time, so it
- * keeps every jobless wait of the child blocking.
+ * Registers `Main` and `Child`; `Child` is `Main`'s subagent only with
+ * `subagent`.
  */
 function registerParentAndChild({ subagent = false } = {}) {
 	const registry = AgentRegistry.global();
@@ -241,9 +241,9 @@ async function received(waiting: Promise<WaitResult>, caller: { delivered: IrcMe
 }
 
 /** Asserts `waiting` blocks, then answers the child and returns what reached it. */
-async function blocksUntilAnswer(waiting: Promise<WaitResult>, child: { delivered: IrcMessage[] }, body?: string) {
+async function blocksUntilAnswer(waiting: Promise<WaitResult>, child: { delivered: IrcMessage[] }) {
 	expect(await stillPending(waiting)).toBe(true);
-	await answer(body);
+	await answer();
 	return received(waiting, child);
 }
 
@@ -256,6 +256,30 @@ async function idleText(waiting: Promise<WaitResult>) {
 
 const OWES_NONE = "no agent you messaged this run owes a reply";
 
+/** A wait's context behind `earlier`, a finished call of the same batch. */
+function behind(earlier: Partial<EarlierToolCall>): AgentToolContext {
+	const call: EarlierToolCall = {
+		id: "earlier",
+		name: "bash",
+		tool: undefined,
+		args: {},
+		effect: "exec",
+		result: { content: [{ type: "text", text: "ok" }] },
+		isError: false,
+		...earlier,
+	};
+	return {
+		toolCall: {
+			batchId: "batch",
+			index: 1,
+			total: 2,
+			toolCalls: [],
+			earlierSettled: (matches: (call: EarlierToolCall) => boolean) =>
+				matches(call) ? Promise.resolve() : undefined,
+		},
+	} as unknown as AgentToolContext;
+}
+
 describe("wait", () => {
 	beforeEach(() => {
 		AgentRegistry.resetGlobalForTests();
@@ -266,6 +290,43 @@ describe("wait", () => {
 		vi.restoreAllMocks();
 		AgentRegistry.resetGlobalForTests();
 		IrcBus.resetGlobalForTests();
+	});
+
+	describe("behind another call of its message", () => {
+		const declaredWrite = { effect: "write" } as EarlierToolCall["tool"];
+		const waitBehind = (manager: AsyncJobManager, earlier: Partial<EarlierToolCall>, extra = {}) =>
+			new WaitTool(session(manager)).execute("batched", {}, undefined, undefined, { ...behind(earlier), ...extra });
+
+		test.each<[string, Partial<EarlierToolCall>]>([
+			["a command that finished", {}],
+			["an allowlisted command that finished", { effect: "write" }],
+			["a failed write", { name: "write", tool: declaredWrite, effect: "write", isError: true }],
+			["an earlier wait", { name: "wait", tool: declaredWrite, effect: "write" }],
+		])("returns at once after %s, though another job still runs", async (_, earlier) => {
+			const manager = quietManager();
+			const job = runningJob(manager);
+			const text = await idleText(waitBehind(manager, earlier));
+			expect(text).toContain("Did not wait");
+			expect(text).toContain(`\`${job.id}\``);
+			job.resolve("done");
+		});
+
+		test.each<[string, Partial<EarlierToolCall>, object]>([
+			[
+				"a command that went to the background",
+				{ result: { content: [], details: { async: { state: "running" } } } },
+				{},
+			],
+			["a message that was sent", { name: "write", tool: declaredWrite, effect: "write" }, {}],
+			["a finished command, from inside a cell", {}, { parentToolCallId: "cell" }],
+		])("keeps blocking on the running job after %s", async (_, earlier, extra) => {
+			const manager = quietManager();
+			const job = runningJob(manager);
+			const waiting = waitBehind(manager, earlier, extra);
+			expect(await stillPending(waiting)).toBe(true);
+			job.resolve("built");
+			expect((await waiting).details?.jobs?.[0]).toMatchObject({ id: job.id, status: "completed" });
+		});
 	});
 
 	test("a job settling mid-wait is delivered by it once, suppressing its async duplicate", async () => {
@@ -783,8 +844,14 @@ describe("wait", () => {
 		const registry = AgentRegistry.global();
 		const streaming = { isStreaming: true, hasIrcInterrupts: () => false } as never;
 		registry.register({ id: "Main", displayName: "Main", kind: "main", session: streaming, status: "running" });
-		// Not Main's subagent: a live parent would keep the wait blocking for its message.
-		registry.register({ id: "Child", displayName: "Child", kind: "sub", session: streaming, status: "running" });
+		registry.register({
+			id: "Child",
+			displayName: "Child",
+			kind: "sub",
+			parentId: "Main",
+			session: streaming,
+			status: "running",
+		});
 		const manager = quietManager();
 		const childRun = registerChildJob(manager);
 		const result = await childWait(manager);
@@ -1205,9 +1272,7 @@ describe("wait", () => {
 			setup: (parties: Parties) => unknown;
 			/** Runs once `Child` waits. */
 			during?: (parties: Parties) => unknown;
-			/** The message that ends a blocking wait. */
-			reply?: string;
-			/** Text of a wait that returns at once, or what reached `Child` once `reply` ended its blocking wait. */
+			/** Text of a wait that returns at once, or what reached `Child` once the answer ended its blocking wait. */
 			expected: string | object[];
 		}
 		const progressNote = { from: "Main", body: "on it", progress: true };
@@ -1269,18 +1334,40 @@ describe("wait", () => {
 				expected: "Nothing to wait for",
 			},
 			{
-				name: "a subagent's wait on an idle top-level parent with nothing to wake it returns at once",
+				name: "a subagent that asked its live parent nothing does not wait for it",
 				subagent: true,
-				setup: ({ main }) => main.endTurn(),
-				expected: "`Main` is waiting on the user",
+				setup: () => {},
+				expected: OWES_NONE,
 			},
 			{
-				name: "a subagent does not wait on a parent that is gone",
-				subagent: true,
-				setup: ({ registry }) => {
-					registry.get("Main")!.session = null;
+				name: "a status note owes the caller no reply",
+				setup: () => send("Child", "Main", "committed, see https://ci.test/run?id=4"),
+				expected: OWES_NONE,
+			},
+			{
+				name: "a status note after a question leaves the question owed",
+				setup: async () => {
+					await ask();
+					await send("Child", "Main", "tests pass meanwhile");
 				},
-				expected: "Nothing to wait for",
+				expected: [answered],
+			},
+			{
+				name: "a status note after an answered question owes nothing",
+				setup: async () => {
+					await ask();
+					await answer();
+					await send("Child", "Main", "thanks, building on it");
+				},
+				expected: OWES_NONE,
+			},
+			{
+				name: "a promised answer is owed though the message asked no question",
+				setup: async () => {
+					await send("Child", "Main", "gate please");
+					await answer("on it", { progress: true });
+				},
+				expected: [progressNote, answered],
 			},
 			{
 				name: "keeps waiting when the agent asked ends its turn still holding the question for a turn of its own",
@@ -1334,28 +1421,17 @@ describe("wait", () => {
 				expected: [answered],
 			},
 			{
-				name: "a subagent blocks for its live parent's message without asking it anything",
-				subagent: true,
-				setup: () => {},
-				reply: "go",
-				expected: [{ from: "Main", body: "go" }],
-			},
-			{
-				name: "a subagent's parent wait survives an interim answer that was not a progress note",
+				name: "a subagent told to hold by its parent's answer does not wait for the go",
 				subagent: true,
 				setup: async () => {
 					await ask();
 					await answer("hold on, wait for my go");
 				},
-				reply: "go",
-				expected: [
-					{ from: "Main", body: "hold on, wait for my go" },
-					{ from: "Main", body: "go" },
-				],
+				expected: OWES_NONE,
 			},
 		];
 
-		test.each(childWaitCases)("$name", async ({ subagent, setup, during, reply, expected }) => {
+		test.each(childWaitCases)("$name", async ({ subagent, setup, during, expected }) => {
 			const parties = registerParentAndChild({ subagent });
 			await setup(parties);
 			const waiting = childWait();
@@ -1364,9 +1440,18 @@ describe("wait", () => {
 				expect(await idleText(waiting)).toContain(expected);
 				return;
 			}
-			expect(await blocksUntilAnswer(waiting, parties.child, reply)).toMatchObject(expected);
+			expect(await blocksUntilAnswer(waiting, parties.child)).toMatchObject(expected);
 			// The answer settled the question: nothing is owed any more.
-			if (!subagent) expect(await idleText(childWait())).toContain(OWES_NONE);
+			expect(await idleText(childWait())).toContain(OWES_NONE);
+		});
+
+		test("work given to the caller's own subagent is waited for without a question", async () => {
+			const { main } = registerParentAndChild({ subagent: true });
+			await send("Main", "Child", "also fix the parser");
+			const waiting = waitAs("Main");
+			expect(await stillPending(waiting)).toBe(true);
+			await send("Child", "Main", "parser fixed");
+			expect(await received(waiting, main)).toMatchObject([{ from: "Child", body: "parser fixed" }]);
 		});
 
 		test.each([false, true])("an answer to the caller's question ends its wait (wake relay: %p)", async wakeRelay => {
@@ -1431,38 +1516,6 @@ describe("wait", () => {
 			}
 		});
 
-		test("a subagent's wait on its idle subagent parent with nothing to wake it returns at once", async () => {
-			const registry = AgentRegistry.global();
-			const lead = new LiveSession();
-			lead.endTurn();
-			registry.register({ id: "Lead", displayName: "Lead", kind: "sub", session: lead.session, status: "idle" });
-			const worker = new LiveSession().session;
-			registry.register({ id: "Worker", displayName: "Worker", kind: "sub", parentId: "Lead", session: worker });
-			const result = await waitAs("Worker");
-			expect(result.useless).toBeUndefined();
-			expect(report(result)).toContain("`Lead` is idle and nothing will wake it");
-		});
-
-		// A direct message back answers the question it follows, so two agents close a cycle through
-		// a reply wait and a wait that needs no question: the subagent's wait for its parent.
-		test("a parent's reply wait and its subagent's parent wait: the second to wait is told at once", async () => {
-			const { main } = registerParentAndChild({ subagent: true });
-			await answer("which codeword?");
-			await send("Child", "Main", "checking", { progress: true });
-			const mainWaiting = waitAs("Main");
-			expect(await stillPending(mainWaiting)).toBe(true);
-			expect(await idleText(childWait())).toContain(
-				"`Main` is waiting on you, so it cannot reply before you act. Answer it first",
-			);
-			// The agent that waited first keeps waiting for its answer.
-			expect(await stillPending(mainWaiting)).toBe(true);
-			await send("Child", "Main", "heliotrope");
-			expect(await received(mainWaiting, main)).toMatchObject([
-				{ from: "Child", body: "checking", progress: true },
-				{ from: "Child", body: "heliotrope" },
-			]);
-		});
-
 		test("a reply-wait cycle through a third agent names the chain", async () => {
 			const { registry } = registerParentAndChild();
 			registry.register({ id: "Peer", displayName: "Peer", kind: "sub", session: new LiveSession().session });
@@ -1486,7 +1539,14 @@ describe("wait", () => {
 			await send("Child", "Main", "checking", { progress: true });
 			IrcBus.recordReply("Child", "Main");
 			expect(IrcBus.global().unansweredSends("Main", 0)).toEqual([
-				{ to: "Child", sentAt: expect.any(Number), promised: true, ask: "which codeword?", promise: "checking" },
+				{
+					to: "Child",
+					sentAt: expect.any(Number),
+					promised: true,
+					asks: true,
+					ask: "which codeword?",
+					promise: "checking",
+				},
 			]);
 		});
 
@@ -1537,18 +1597,19 @@ describe("wait", () => {
 			}
 		});
 
-		test.each<["job" | "reply" | "parent", number, number]>([
+		test.each<["job" | "reply", number, number]>([
 			["job", 3_600_000, 600_000],
 			["job", 600_000, 540_000],
 			["job", 300_000, 240_000],
 			["reply", 3_600_000, 600_000],
 			["reply", 600_000, 540_000],
-			["parent", 600_000, 540_000],
 		])("a back-to-back %s wait with a cache lifetime of %pms blocks up to %pms", async (kind, ttlMs, topMs) => {
 			const manager = quietManager();
 			if (kind === "job") runningJob(manager);
-			else registerParentAndChild({ subagent: kind === "parent" });
-			if (kind === "reply") await ask();
+			else {
+				registerParentAndChild();
+				await ask();
+			}
 			vi.useFakeTimers();
 			const tool = cached(manager, kind === "job" ? "Main" : "Child", ttlMs);
 			expect((await elapse(tool, 5_000)).useless).toBe(true);
@@ -1574,34 +1635,6 @@ describe("wait", () => {
 			expect(text).not.toContain("End your turn");
 		});
 
-		test("a subagent does not wait on a parent that waits on its result", async () => {
-			registerParentAndChild({ subagent: true });
-			const manager = quietManager();
-			const childRun = registerChildJob(manager);
-			const parentWait = waitAs("Main", manager);
-			const result = await childWait(manager);
-			expect(result.isError).toBeUndefined();
-			expect(report(result)).toContain("`Main` is waiting on you");
-			expect(result.useless).toBe(true);
-			childRun.resolve("done");
-			await parentWait;
-		});
-
-		test("a parent's wait on its subagent's result returns at once while the subagent waits for its message", async () => {
-			const { child } = registerParentAndChild({ subagent: true });
-			const manager = quietManager();
-			const childRun = registerChildJob(manager);
-			const waiting = childWait(manager);
-			expect(await stillPending(waiting)).toBe(true);
-			expect(await idleText(waitAs("Main", manager))).toContain("`Child` is waiting on you");
-			await answer("go");
-			expect(await received(waiting, child)).toMatchObject([{ from: "Main", body: "go" }]);
-			// Once the parent's message ended that wait, the parent can wait on the result.
-			const parentWait = waitAs("Main", manager);
-			childRun.resolve("done");
-			expect((await parentWait).details?.jobs?.[0]).toMatchObject({ id: "Child", status: "completed" });
-		});
-
 		describe("under a parent waiting on several subagents' results", () => {
 			/** Registers `Main` and running subagents `ids`, and has `Main` wait on their jobs; `finish` settles them all. */
 			function parentWaitsOn(ids: readonly string[]) {
@@ -1622,23 +1655,6 @@ describe("wait", () => {
 				};
 				return { manager, finish };
 			}
-
-			test("the last subagent to wait is told at once, while the first waits as long as the other can finish", async () => {
-				const { manager, finish } = parentWaitsOn(["First", "Last"]);
-				// Last's answer still counts as a message First may reply to.
-				await send("First", "Last", "which interface?");
-				await send("Last", "First", "the one in auth.ts");
-				const firstWait = waitAs("First", manager);
-				expect(await stillPending(firstWait)).toBe(true);
-				const text = await idleText(waitAs("Last", manager));
-				expect(text).toContain("`First` is waiting on you (via `Main`)");
-				expect(text).toContain("`Main` is waiting on you");
-				// Last goes on, so its result can still reach the parent and First keeps waiting for it.
-				expect(await stillPending(firstWait)).toBe(true);
-				await send("Main", "First", "go");
-				await firstWait;
-				await finish();
-			});
 
 			test("the subagent whose wait closes a ring of questions is told at once", async () => {
 				const { manager, finish } = parentWaitsOn(["A", "B", "C"]);

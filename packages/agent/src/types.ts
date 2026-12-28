@@ -769,6 +769,10 @@ export interface EarlierToolCall {
 	readonly args: Readonly<Record<string, unknown>>;
 	/** What it does: its tool's {@link AgentTool.effect}, else its approval tier asked with its arguments, else `exec`. */
 	readonly effect: ToolEffect;
+	/** Its result once it finished, `undefined` until then: the model reads it only after the whole batch settles. */
+	readonly result: AgentToolResult | undefined;
+	/** Whether {@link result} is an error. */
+	readonly isError: boolean;
 }
 
 /**

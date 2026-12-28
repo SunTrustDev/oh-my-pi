@@ -1,8 +1,9 @@
 Wait only when blocked with nothing else to do.
-Blocks on background jobs/services you started, or on the answer to a question you sent this run{% if subagent %}, or on your parent's next message{% endif %}.
+Blocks on background jobs/services you started, or on the answer to a question you sent this run. A question has a `?`; a status note expects no reply.
 Nothing you started running and no answer owed? Returns at once; so does a wait on an agent that is idle with nothing to wake it, or that is waiting on you.
+- MUST be the only `wait` of a message, and NEVER sits behind a command that may finish directly: a result already in the message ends the wait at once, unread results first.
 - MUST wait only on your own jobs/services, or rarely the answer to a question that blocks you.
-- NEVER wait for another agent's progress or for messages nobody owes you.
+- NEVER wait for another agent's progress or for messages nobody owes you.{% if subagent %} Need your parent's go-ahead? Ask it, then wait. Told to hold with nothing left to do? Finish; its message wakes you.{% endif %}
 - Agent you wait on is waiting on you? Answer it first.
 - Result in, other jobs still running? SHOULD act on it before waiting again.
 - Local job? `wait` watches it, including `cmd &`. NEVER start a `pgrep`, `kill -0` or `sleep; check` poll.

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Tools can read the results of earlier calls in the same batch through `EarlierToolCall.result` and `EarlierToolCall.isError`.
+
 ## [19.8.15] - 2026-12-27
 
 ### Added
