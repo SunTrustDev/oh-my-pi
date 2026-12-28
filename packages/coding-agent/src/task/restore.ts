@@ -20,9 +20,13 @@
  *
  * `/restart` relaunches with `--restore` after a teardown that cuts every running
  * turn off as a process exit does, so a restart and a crash go on the same way.
+ *
+ * `--resume` and `--continue` do the same for a session whose process was cut off with
+ * subagents at work ({@link RestoreOptions.resumed}): a terminal that reopens its panes
+ * launches those, and the subagents would wait for a message nobody knows to send.
  */
 import * as path from "node:path";
-import { logger } from "@oh-my-pi/pi-utils";
+import { logger, postmortem } from "@oh-my-pi/pi-utils";
 import { AsyncJobError, type AsyncJobManagerApi } from "../async";
 import { MAIN_AGENT_ID } from "../registry/agent-hub-types";
 import { type AgentRef, AgentRegistry, agentTranscriptStorage } from "../registry/agent-registry";
@@ -31,6 +35,7 @@ import type { AgentSession } from "../session/agent-session";
 import {
 	type ContinuingSubagents,
 	hasRestorableTurn,
+	readSessionExit,
 	SESSION_ACTIVATION_CUSTOM_TYPE,
 } from "../session/exit-diagnostics";
 import type { PersistedSessionInit, SessionEntry } from "../session/session-entries";
@@ -68,6 +73,23 @@ function previousActivation(entries: readonly SessionEntry[]): { start: number; 
 	return undefined;
 }
 
+/**
+ * Whether the user ended the process before this one (a quit, Ctrl+C), which stops its subagents for good. A crash
+ * or a killed terminal records no exit or another kind.
+ */
+function userEndedLastProcess(entries: readonly SessionEntry[]): boolean {
+	let current = false;
+	for (let index = entries.length - 1; index >= 0; index--) {
+		const entry = entries[index]!;
+		const exit = readSessionExit(entry);
+		if (exit) return exit.kind === "normal" || exit.reason === postmortem.Reason.SIGINT;
+		if (entry.type !== "custom" || entry.customType !== SESSION_ACTIVATION_CUSTOM_TYPE) continue;
+		if (current) return false;
+		current = true;
+	}
+	return false;
+}
+
 function lastMessageTime(entries: readonly SessionEntry[]): number | undefined {
 	for (let index = entries.length - 1; index >= 0; index--) {
 		const entry = entries[index]!;
@@ -82,6 +104,11 @@ function lastMessageTime(entries: readonly SessionEntry[]): number | undefined {
 export interface RestoreOptions {
 	eventBus?: EventBus;
 	subagentEventBus?: EventBus;
+	/**
+	 * The launch only resumed the session (`--resume`, `--continue`): go on only when its last process was cut off,
+	 * not ended by the user, while subagents were at work. A session without such subagents stays as it was left.
+	 */
+	resumed?: boolean;
 }
 
 /** What `omp --restore` went on with. */
@@ -98,12 +125,16 @@ export interface RestoreOutcome {
  * a resumed turn waiting on such a job finds it), then its own interrupted turn.
  */
 export async function restoreSession(session: AgentSession, options: RestoreOptions = {}): Promise<RestoreOutcome> {
+	if (options.resumed && userEndedLastProcess(session.sessionManager.getEntries())) {
+		return { turn: false, subagents: [] };
+	}
 	const manager = session.asyncJobManager;
 	let revivals: Revival[] = [];
 	if (manager) {
 		revivals = await findRevivals(session);
 		for (const revival of revivals) await startRevival(session, manager, revival, revivals, options);
 	}
+	if (options.resumed && revivals.length === 0) return { turn: false, subagents: [] };
 	if (revivals.length > 0) logger.info("Restored interrupted subagents", { ids: revivals.map(r => r.id) });
 	const turn = await session.restoreInterruptedTurn(continuingOf(MAIN_AGENT_ID, revivals));
 	return { turn, subagents: revivals.map(revival => revival.id) };

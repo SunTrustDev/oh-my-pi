@@ -1,5 +1,11 @@
 import { type } from "@oh-my-pi/omptype";
-import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@oh-my-pi/pi-agent-core";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+	EarlierToolCall,
+} from "@oh-my-pi/pi-agent-core";
 import type { ImageContent } from "@oh-my-pi/pi-ai";
 import { formatBackgroundNotice, formatExitCodeNotice, formatTimeoutClampNotice } from "./details/bash";
 import { replaceTabs, truncateToWidth } from "../utils/text-width";
@@ -350,8 +356,20 @@ export class EvalTool implements AgentTool<typeof evalSchema> {
 	): Promise<AgentToolResult<EvalToolDetails | undefined>> {
 		// Like a shell command, a cell follows the batch's earlier writes; it also follows earlier cells, since one
 		// kernel runs one foreground cell at a time in the order the model wrote them.
-		const earlier = earlierCalls(ctx, signal, call => call.name === "eval" || OBSERVED_BY.exec(call));
+		const cells: EarlierToolCall[] = [];
+		const earlier = earlierCalls(ctx, signal, call => {
+			if (call.name !== "eval") return OBSERVED_BY.exec(call);
+			cells.push(call);
+			return true;
+		});
 		if (earlier) await earlier;
+		// The model reads a failure only once its whole message settled: running the cells queued behind it would
+		// hide it for as long as they take, on state the failed cell may not have set up.
+		if (cells.some(cell => cell.isError)) {
+			throw new ToolError(
+				"Not run: an earlier cell of this message failed. Read its error first, then send this cell again if it still applies.",
+			);
+		}
 		const result = await this.#execute(toolCallId, params, signal, onUpdate, ctx);
 		// A program parses the result: Spotlight's markers and cut lines would corrupt it.
 		if (!this.session || ctx?.programmatic) return result;

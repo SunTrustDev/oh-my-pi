@@ -14,7 +14,7 @@ Magics like %pip, %load, %time and `!cmd` are rewritten to Python.
 Top-level `await` works; so does `asyncio.run(…)`, but its coroutine runs on a worker thread, where main-thread-only APIs (`loop.add_signal_handler`, `signal.signal`) fail.
 {% endif %}
 {% if js %}JS: Bun (Bun.file, Bun.write, Bun.$); top-level `await`/`return` work.{% endif %}
-On error, retry only the failed step; earlier steps may have taken effect.
+On error, retry only the failed step; earlier steps may have taken effect. Cells after it in the same message are not run.
 Printing an image{% if py %} or figure{% endif %} attaches it.
 `tool.<name>()` images attach on return, unprinted; the result's `images` is a placeholder.
 

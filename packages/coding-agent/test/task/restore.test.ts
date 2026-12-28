@@ -180,6 +180,58 @@ describe("restoreSession (omp --restore)", () => {
 		await active.close();
 	});
 
+	/** A session whose last process worked in it with subagent `Cut` cut off, ended by `exit`, and is resumed now. */
+	async function resumedAfter(exit: { kind: string; reason: string } | undefined, messages = cutOff) {
+		setSystemTime(new Date("2026-10-09T00:00:00Z"));
+		tempDir = TempDir.createSync("pi-resume-subagents-");
+		const cwd = tempDir.path();
+		const main = SessionManager.create(cwd, path.join(cwd, "sessions"));
+		recordSessionActivation(main);
+		setSystemTime();
+		main.appendMessage({ role: "user", content: "fan out", timestamp: Date.now() });
+		const mainFile = main.getSessionFile();
+		if (!mainFile) throw new Error("Expected a persisted session file");
+		await writeSubagent(mainFile, cwd, "Cut", messages);
+		if (exit) main.appendCustomEntry("session_exit", { ...exit, recordedAt: new Date().toISOString() });
+		recordSessionActivation(main);
+		await main.ensureOnDisk();
+		await main.close();
+		const active = await SessionManager.open(mainFile);
+		manager = new AsyncJobManager({});
+		vi.spyOn(executorModule, "runSubagentFollowUpTurn").mockResolvedValue(
+			taskResult("Cut", "Cut", { agentSource: "user", task: "Cut task", output: "done" }),
+		);
+		const restoreTurn = vi.fn(async () => true);
+		const session = {
+			sessionManager: active,
+			asyncJobManager: manager,
+			settings: Settings.isolated(),
+			restoreInterruptedTurn: restoreTurn,
+		} as unknown as AgentSession;
+		const outcome = await restoreSession(session, { resumed: true });
+		await manager.getJob("Cut")?.promise;
+		await active.close();
+		return { outcome, restoreTurn };
+	}
+
+	it.each([
+		["a crash that recorded no exit", undefined],
+		["a closed terminal", { kind: "signal", reason: "sighup" }],
+	])("a plain resume goes on with cut-off subagents after %s", async (_, exit) => {
+		const { outcome } = await resumedAfter(exit);
+		expect(outcome).toEqual({ turn: true, subagents: ["Cut"] });
+	});
+
+	it.each([
+		["the user quit", { kind: "normal", reason: "dispose" }, cutOff],
+		["the user pressed Ctrl+C", { kind: "signal", reason: "sigint" }, cutOff],
+		["a crash with no subagent at work", undefined, finished],
+	])("a plain resume leaves the session as it was after %s", async (_, exit, messages) => {
+		const { outcome, restoreTurn } = await resumedAfter(exit, messages);
+		expect(outcome).toEqual({ turn: false, subagents: [] });
+		expect(restoreTurn).not.toHaveBeenCalled();
+	});
+
 	it("does not restart an abandoned subagent after the parent ran a replacement in a later process", async () => {
 		setSystemTime(new Date("2026-10-10T00:00:00Z"));
 		tempDir = TempDir.createSync("pi-restore-stale-");

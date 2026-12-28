@@ -2197,6 +2197,8 @@ export async function runRootCommand(
 			startupNotice(formatSessionContinuationNotice(continuation), { plainNewline: true });
 		}
 		const resuming = Boolean(parsedArgs.continue || parsedArgs.resume || parsedArgs.fork || foreignSource);
+		// Asked before this launch writes, which would move it to a copy: another process still runs those subagents.
+		const openElsewhere = resuming && isInteractive && sessionManager?.isOwnedElsewhere() === true;
 		if (sessionManager && resuming) {
 			const pendingToolWarning = describePendingToolCalls(sessionManager.getBranch());
 			if (pendingToolWarning) {
@@ -2745,10 +2747,14 @@ export async function runRootCommand(
 					startDeferredStartupWork,
 					startupLease,
 					initialArgs.goal,
-					parsedArgs.restore
+					parsedArgs.restore ||
+						((parsedArgs.resume || parsedArgs.continue) &&
+							!openElsewhere &&
+							initialMessage === undefined &&
+							initialArgs.messages.length === 0)
 						? async () => {
 								const { restoreSession } = await import("./task/restore");
-								return restoreSession(session, { eventBus, subagentEventBus });
+								return restoreSession(session, { eventBus, subagentEventBus, resumed: !parsedArgs.restore });
 							}
 						: undefined,
 					modelFallbackMessage,

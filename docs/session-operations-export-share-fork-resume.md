@@ -522,6 +522,12 @@ combined with `--continue`, `--fork`, imports, `--goal` or `--no-session`.
 `/restart` drops a launch `--restore` like the other one-shot selectors and adds
 its own for the current session.
 
+`--resume` and `--continue` go on the same way, but only when the last process was cut
+off (no `session_exit`, or one that is neither a quit nor Ctrl+C) while subagents were at
+work: terminals reopen their panes with `--resume`. They continue nothing when the
+launch carries a prompt, when another live process still has the session open, or when
+no subagent was cut off.
+
 ## CLI `--continue`
 
 `SessionManager.continueRecent(cwd, sessionDir)`:
