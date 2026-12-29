@@ -2253,10 +2253,17 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 		// A secret can straddle two chunks, so a redacted run shows only its sanitized result.
 		const liveOutput = sanitizeOutput ? undefined : this.session.getClientBridge?.()?.openToolOutput?.(toolCallId);
 
+		const interactiveUi = canUseInteractiveBashPty(pty === true, ctx) ? ctx?.ui : undefined;
+		if (pty && !interactiveUi) {
+			pendingNotices.push("[pty unavailable; ran without]");
+		}
+
 		const autoBgManager = this.session.asyncJobManager;
 		// At the running-job cap, fall through to direct foreground execution
-		// instead of failing every bash call until a slot frees up.
-		if (!pty && autoBgManager && !autoBgManager.atCapacity) {
+		// instead of failing every bash call until a slot frees up. Only a real
+		// terminal keeps a command in the foreground: `pty` without one (every
+		// subagent) runs like any other command, so a message can reach the agent.
+		if (!interactiveUi && autoBgManager && !autoBgManager.atCapacity) {
 			const foregroundWaitMs =
 				this.session.timedPromotion !== false ? resolveAutoBackgroundWaitMs(timeoutMs) : undefined;
 			// A tool command about to ask the user promotes the run to the background at once.
@@ -2357,10 +2364,6 @@ export class BashTool implements AgentTool<BashToolSchema, BashToolDetails> {
 			});
 		}
 
-		const interactiveUi = canUseInteractiveBashPty(pty === true, ctx) ? ctx?.ui : undefined;
-		if (pty && !interactiveUi) {
-			pendingNotices.push("[pty unavailable; ran without]");
-		}
 		const wallTimeStart = performance.now();
 		// The call is the run here: a verdict wait needs no foreground hold, only the deadline paused.
 		const deadline = timeoutMs && !interactiveUi ? new ShellDeadline(timeoutMs) : undefined;

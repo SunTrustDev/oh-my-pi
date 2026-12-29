@@ -1463,6 +1463,46 @@ describe("Coding Agent Tools", () => {
 			},
 		);
 
+		it("hands a message to an agent running a pty command without a terminal", async () => {
+			const { tool, asyncJobManager } = managedBash();
+			const steering = new AbortController();
+			const release = path.join(testDir, "pty-release");
+			const started = Promise.withResolvers<void>();
+
+			const pending = tool.execute(
+				"pty-steer",
+				{
+					command: `printf 'start\\n'; while [ ! -e '${release}' ]; do sleep 0.02; done; printf 'done\\n'`,
+					pty: true,
+					timeout: 30,
+				},
+				undefined,
+				update => {
+					if (getTextOutput(update).includes("start")) started.resolve();
+				},
+				{
+					...createTestToolContext([]),
+					hasUI: false,
+					toolCall: {
+						batchId: "batch-1",
+						index: 0,
+						total: 1,
+						toolCalls: [{ id: "pty-steer", name: "bash" }],
+						steeringSignal: steering.signal,
+					},
+				},
+			);
+			await started.promise;
+			steering.abort();
+			const result = await pending;
+			expect(getTextOutput(result)).toContain("(incoming message)");
+			expect(getTextOutput(result)).toContain("[pty unavailable; ran without]");
+
+			fs.writeFileSync(release, "");
+			const jobId = await settleBackgroundJob(asyncJobManager, result.details?.async?.jobId);
+			expect(asyncJobManager.getJob(jobId)?.status).toBe("completed");
+		});
+
 		it("should background instead of timing out when auto-background wait exceeds the effective timeout", async () => {
 			const { tool, asyncJobManager, deliveries } = managedBash();
 			// Undercut the effective timeout through the production clamp seam so the backgrounded

@@ -8,6 +8,7 @@
 - Subagents no longer wait for a parent they asked nothing, and status messages no longer count as questions: `wait` blocks for a reply only after a message with a question mark, a promised answer, or work given to the agent's own subagent.
 - When an `eval` cell fails, the cells queued after it in the same message no longer run, so the agent sees the error right away.
 - Reopening a session with `--resume` or `--continue` after a crash or a closed terminal goes on with the subagents that were working, as `--restore` does. After a normal quit they stay stopped.
+- A subagent's `bash` command with `pty: true` no longer blocks it until the command ends: like any other command, it moves to the background after about 60 seconds or when a message arrives.
 
 ## [19.8.15] - 2026-12-27
 
